@@ -26,7 +26,7 @@ images:
   - name: parking-guardian/backend
     newTag: "62acd51"
   - name: parking-guardian/frontend
-    newTag: "62acd51"
+    newTag: "0000000"
   - name: parking-guardian/inference-worker
     newTag: "62acd51"
 
