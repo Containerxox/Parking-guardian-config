@@ -1,15 +1,15 @@
-# worker: SQS 에서 판별 작업을 받아 YOLO 로 판정하고 사건 상태에 반영한다 (ADR 0019, 설계 6.8). 명령 `flask judge-worker`.
+# inference-worker: SQS 에서 판별 작업을 받아 YOLO 로 판정하고 사건 상태에 반영한다 (ADR 0019, 설계 6.8). 명령 `flask judge-worker`.
 # Worker 는 **프로세스 안에서** 두 YOLOv5 모델을 돌리고(INFERENCE_BACKEND=yolo), DB·S3·SQS 에 직접 접속한다.
 # (옛 Phase 1 의 별도 inference HTTP 서비스는 없다.) HTTP 서버가 없어 Service 도 Ingress 도 없다.
 #
-# 이미지: "parking-guardian/worker:<태그>" 는 자리표시자. images: 가 태그를, replacements 가 레지스트리(config.env 의 ECR_WORKER)를 채운다.
-#   Dockerfile 의 `worker` 타깃(API 의존성 + torch + YOLOv5)으로 앱 리포 CI 가 만들어 ECR 리포지토리 worker 에 올린다.
+# 이미지: "parking-guardian/inference-worker:<태그>" 는 자리표시자. images: 가 태그를, replacements 가 레지스트리(config.env 의 ECR_INFERENCE_WORKER)를 채운다.
+#   Dockerfile 의 `inference-worker` 타깃(API 의존성 + torch + YOLOv5)으로 앱 리포 CI 가 만들어 ECR 리포지토리 inference-worker 에 올린다.
 #   이미지 태그가 아직 "unset" 이면(첫 CI 전) 이 Deployment 는 ImagePullBackOff 이지만, replicas 0 으로 만들어져 다른 워크로드에는 영향이 없다.
 #
-# 권한: ServiceAccount worker → Pod Identity 역할 parking-guardian-worker (infra cluster 스택 iam_phase2.tf).
+# 권한: ServiceAccount inference-worker → Pod Identity 역할 parking-guardian-worker (infra cluster 스택 iam_phase2.tf).
 #   SQS 본 큐 Receive/Delete/ChangeMessageVisibility, S3 inbox 읽기·violations 쓰기, 모델 버킷 읽기. DB 계정은 pipeline-secrets(DB_USER/DB_PASSWORD).
 #
-# 시작 순서: backend-migrate Job(wave 1)이 새 스키마를 만든 뒤(wave 4 > 1) → initContainer(모델 다운로드) → worker 컨테이너.
+# 시작 순서: backend-migrate Job(wave 1)이 새 스키마를 만든 뒤(wave 4 > 1) → initContainer(모델 다운로드) → inference-worker 컨테이너.
 #   컨테이너는 **첫 receive 전에** 모델을 읽고 두 모델을 한 번씩 돌려 본다(앱 flask judge-worker 의 preload, 2026-11-03). 그동안 큐는 건드리지 않는다.
 #   로딩이 실패하면 메시지를 하나도 받지 않고 오류 종료(코드 1)하며, kubelet 이 재시작한다(CrashLoopBackOff). 로컬 실측(Compose, CPU 공유):
 #   로딩 약 20초 + 첫 순전파 약 2.4초 → "ready" 까지 약 26초. HTTP 서버가 없어 이 구간을 readiness 로 표현할 수 없다 → docs/phase2.md 6.5.
@@ -18,14 +18,14 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: worker
+  name: inference-worker
   namespace: parking-guardian
   labels:
-    app.kubernetes.io/name: worker
+    app.kubernetes.io/name: inference-worker
   annotations:
     argocd.argoproj.io/sync-wave: "4" # 마이그레이션(1) 뒤, HPA(3) 뒤
 spec:
-  # replicas: 0 은 "처음 만들 때 한 번만" 의미가 있다. 이후 개수는 KEDA(worker-scaledobject.yaml)가 만든 HPA 가 정한다.
+  # replicas: 0 은 "처음 만들 때 한 번만" 의미가 있다. 이후 개수는 KEDA(inference-worker-scaledobject.yaml)가 만든 HPA 가 정한다.
   #   왜 필요한가 (2026-11-04 첫 AWS 배포의 교착): 이 필드가 없으면 Deployment 가 기본값 1 로 만들어진다. 노드에 1000m 자리가 없으면 Pod 가 Pending →
   #   Argo CD 가 wave 4 를 Healthy 로 보지 않아 wave 5 의 ScaledObject 가 만들어지지 않고, ScaledObject 가 없으니 KEDA 가 0 으로 내릴 수도 없다(순환).
   #   0 으로 만들면 곧바로 Healthy 이고, 큐에 메시지가 있으면 ScaledObject 가 생긴 뒤 KEDA 가 올린다.
@@ -44,14 +44,14 @@ spec:
 
   selector:
     matchLabels:
-      app.kubernetes.io/name: worker
+      app.kubernetes.io/name: inference-worker
 
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: worker
+        app.kubernetes.io/name: inference-worker
     spec:
-      serviceAccountName: worker # Pod Identity: 큐 소비 + inbox/violations + 모델
+      serviceAccountName: inference-worker # Pod Identity: 큐 소비 + inbox/violations + 모델
       automountServiceAccountToken: false
 
       # 분산은 "가능하면" (preferred). 여러 Worker 가 한 노드에 몰려도 동작은 같다. 요청 CPU 가 커서 실제로는 노드당 1개씩 들어간다.
@@ -62,7 +62,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    app.kubernetes.io/name: worker
+                    app.kubernetes.io/name: inference-worker
                 topologyKey: kubernetes.io/hostname
       topologySpreadConstraints:
         - maxSkew: 1
@@ -70,7 +70,7 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
-              app.kubernetes.io/name: worker
+              app.kubernetes.io/name: inference-worker
 
       # 종료 유예 60초 = SQS visibility timeout 60초 >= lease 55초. 앱의 flask judge-worker 는 SIGTERM 을 받으면 (1) 새 메시지를 받지 않고 (2) 처리 중인 메시지는
       #   끝까지 처리한 뒤(판정·반영·부수 효과·삭제) (3) 종료 코드 0 으로 나간다. 유휴 Worker 는 진행 중인 긴 폴링(최대 20초)이 끝나면 나간다.
@@ -128,13 +128,13 @@ spec:
               memory: 256Mi
 
       containers:
-        - name: worker
-          image: parking-guardian/worker:placeholder # images: + replacements 가 채운다
+        - name: inference-worker
+          image: parking-guardian/inference-worker:placeholder # images: + replacements 가 채운다
           imagePullPolicy: IfNotPresent
           command: ["flask", "judge-worker"] # FLASK_APP=wsgi 는 이미지 ENV. 이미지의 CMD(gunicorn)를 덮어쓴다
 
           # 관측성 3단계: flask judge-worker 가 METRICS_PORT(앱 기본 9102)에서 /metrics 를 낸다(별도 스레드, 모델 로딩 전에 시작).
-          # worker-podmonitor.yaml 이 이 이름(metrics)으로 15초마다 긁는다. Service 에는 넣지 않는다.
+          # inference-worker-podmonitor.yaml 이 이 이름(metrics)으로 15초마다 긁는다. Service 에는 넣지 않는다.
           ports:
             - name: metrics
               containerPort: 9102
@@ -142,7 +142,7 @@ spec:
           # 환경변수 4겹. 같은 키가 여러 곳에 있으면 **뒤에 오는 것이 이긴다**(Kubernetes 규칙):
           #   backend-config  Terraform 출력값 + 공통 고정값(DB_*, S3_BUCKET, SQS_*, STORAGE_BACKEND=s3, DB_SSLMODE …)
           #   queue-config    QUEUE_BACKEND=sqs
-          #   worker-config   INFERENCE_BACKEND=yolo, TORCH_NUM_THREADS 등. 이 Pod 에만 필요한 값은 backend-config 와 따로 둔다
+          #   inference-worker-config   INFERENCE_BACKEND=yolo, TORCH_NUM_THREADS 등. 이 Pod 에만 필요한 값은 backend-config 와 따로 둔다
           #   pipeline-secrets  DB_USER / DB_PASSWORD 만 (JWT·시드 비밀 없음)
           #   pipeline-secrets  DB_USER / DB_PASSWORD 만 (JWT·시드 비밀 없음)
           envFrom:
@@ -151,7 +151,7 @@ spec:
             - configMapRef:
                 name: queue-config
             - configMapRef:
-                name: worker-config
+                name: inference-worker-config
             - secretRef:
                 name: pipeline-secrets
 

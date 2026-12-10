@@ -155,7 +155,7 @@ def test_a_secret_in_a_comment_is_still_caught_for_keys_and_webhooks():
 # --- export-config-env.py ----------------------------------------------------------------------------------------------
 
 SHARED = {"ecr_repository_urls": {"backend": "1.dkr.ecr.r.amazonaws.com/pg/backend", "frontend": "1.dkr.ecr.r.amazonaws.com/pg/frontend",
-                                  "worker": "1.dkr.ecr.r.amazonaws.com/pg/worker"}}
+                                  "inference-worker": "1.dkr.ecr.r.amazonaws.com/pg/inference-worker"}}
 NETWORK = {"alb_security_group_id": "sg-0123456789abcdef0"}
 DATA = {"db_host": "pg-dev.x.r.rds.amazonaws.com", "db_port": 5432, "db_name": "parking_guardian",
         "photos_bucket_name": "pg-dev-photos-123456789012", "models_bucket_name": "pg-dev-models-123456789012",

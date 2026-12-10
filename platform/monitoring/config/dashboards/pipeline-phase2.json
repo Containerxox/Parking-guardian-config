@@ -708,12 +708,12 @@
    },
    "targets": [
     {
-     "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"parking-guardian\", deployment=\"worker\"})",
+     "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"parking-guardian\", deployment=\"inference-worker\"})",
      "legendFormat": "Ready",
      "refId": "A"
     },
     {
-     "expr": "sum(kube_deployment_spec_replicas{namespace=\"parking-guardian\", deployment=\"worker\"})",
+     "expr": "sum(kube_deployment_spec_replicas{namespace=\"parking-guardian\", deployment=\"inference-worker\"})",
      "legendFormat": "목표",
      "refId": "B"
     }
@@ -801,12 +801,12 @@
    },
    "targets": [
     {
-     "expr": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-worker\"}",
+     "expr": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
      "legendFormat": "현재",
      "refId": "A"
     },
     {
-     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-worker\"}",
+     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
      "legendFormat": "목표",
      "refId": "B"
     }

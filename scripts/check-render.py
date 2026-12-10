@@ -14,10 +14,10 @@ prod 는 인프라를 아직 만들지 않아 overlays/prod/env/config.env 가 �
   1. 렌더링 성공, 자리표시자(대문자 SNAKE_CASE)가 남지 않음, 이미지가 ECR 주소이고 placeholder 태그가 아님
   2. Phase 1 잔재 없음: inference 리소스, INFERENCE_URL, backend-config 의 INFERENCE_BACKEND(앱이 모르는 값이라 시작 실패)
   3. ConfigMap / Secret / ServiceAccount 참조 무결성, kind: Secret 이 렌더링 결과에 없음(비밀은 ESO 가 만든다)
-  4. sync-wave: 마이그레이션 → backend → HPA → worker·relay → KEDA
+  4. sync-wave: 마이그레이션 → backend → HPA → inference-worker·relay → KEDA
   5. 환경별 설계값: replicas, HPA 범위, PDB, AZ 분산, SEED_DEMO_DATA, Worker KEDA 범위
   6. Probe, 종료 순서, nginx(Vite 경로 /assets/), Ingress 값
-  7. Argo CD 앱: 경로 존재, 환경 일치, worker replicas 를 Argo 가 되돌리지 않음, KEDA 와 HPA 충돌 없음
+  7. Argo CD 앱: 경로 존재, 환경 일치, inference-worker replicas 를 Argo 가 되돌리지 않음, KEDA 와 HPA 충돌 없음
   8. 저장소 전체 비밀 스캔(공개 저장소이므로): 키, 토큰, 비밀번호, Webhook URL
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ WAVE_KEY = "argocd.argoproj.io/sync-wave"
 # 렌더링 결과에 남으면 안 되는 자리표시자(config.env 키 이름). 값 자리에 이 문자열이 그대로 있으면 replacements 가 빠진 것이다.
 PLACEHOLDERS = [
     "ALB_NAME", "ALB_LOGS_BUCKET", "ALB_SECURITY_GROUP_ID", "ACM_CERTIFICATE_ARN", "APP_HOST", "SECRET_NAME_APP",
-    "SECRET_NAME_SEED", "RDS_SECRET_ARN", "SQS_QUEUE_URL", "ECR_BACKEND", "ECR_FRONTEND", "ECR_WORKER",
+    "SECRET_NAME_SEED", "RDS_SECRET_ARN", "SQS_QUEUE_URL", "ECR_BACKEND", "ECR_FRONTEND", "ECR_INFERENCE_WORKER",
 ]
 
 failures: list[str] = []
@@ -188,7 +188,7 @@ def tracked_and_new_files() -> list[Path]:
 
 
 def argocd_problems(env: str) -> list[str]:
-    """argocd/envs/<env>/ 의 Application 이 가리키는 경로가 실제로 있고 환경이 맞는지, worker 의 replicas 를 Argo 가 되돌리지 않는지."""
+    """argocd/envs/<env>/ 의 Application 이 가리키는 경로가 실제로 있고 환경이 맞는지, inference-worker 의 replicas 를 Argo 가 되돌리지 않는지."""
     problems = []
     root = REPO / "argocd" / "envs" / env
     root_app = yaml.safe_load((root / "root.yaml").read_text(encoding="utf-8"))
@@ -214,8 +214,8 @@ def argocd_problems(env: str) -> list[str]:
         if pg["spec"]["source"]["path"] != f"apps/parking-guardian/overlays/{env}":
             problems.append(f"parking-guardian 앱이 overlays/{env} 를 가리키지 않는다")
         ignored = [(d.get("kind"), d.get("name"), tuple(d.get("jsonPointers", []))) for d in pg["spec"].get("ignoreDifferences", [])]
-        if ("Deployment", "worker", ("/spec/replicas",)) not in ignored:
-            problems.append("worker Deployment 의 /spec/replicas 를 ignoreDifferences 로 무시하지 않는다(Argo 가 KEDA 가 정한 개수를 0 으로 되돌린다)")
+        if ("Deployment", "inference-worker", ("/spec/replicas",)) not in ignored:
+            problems.append("inference-worker Deployment 의 /spec/replicas 를 ignoreDifferences 로 무시하지 않는다(Argo 가 KEDA 가 정한 개수를 0 으로 되돌린다)")
         if "RespectIgnoreDifferences=true" not in pg["spec"]["syncPolicy"].get("syncOptions", []):
             problems.append("syncOptions 에 RespectIgnoreDifferences=true 가 없다(ignoreDifferences 가 sync 에는 적용되지 않는다)")
     mc = apps.get("monitoring-config")
@@ -286,12 +286,12 @@ def check_env(env: str, show: bool) -> None:
     idx = index(objs)
     cms = config_maps(objs)
     cm = {base_name(k): v for k, v in cms.items()}
-    backend_cfg, worker_cfg = cm.get("backend-config", {}), cm.get("worker-config", {})
+    backend_cfg, worker_cfg = cm.get("backend-config", {}), cm.get("inference-worker-config", {})
 
     print("[1] 자리표시자·이미지")
     left = leftover_placeholders(text)
     check(not left, f"자리표시자가 남지 않았다{' — 남음: ' + ', '.join(left) if left else ''}")
-    for kind, name in (("Deployment", "backend"), ("Deployment", "frontend"), ("Deployment", "worker"), ("Deployment", "relay"), ("Job", "backend-migrate")):
+    for kind, name in (("Deployment", "backend"), ("Deployment", "frontend"), ("Deployment", "inference-worker"), ("Deployment", "relay"), ("Job", "backend-migrate")):
         o = idx.get((kind, name))
         if not o:
             check(False, f"{kind} {name} 가 없다")
@@ -304,7 +304,7 @@ def check_env(env: str, show: bool) -> None:
     check(not any(o["metadata"]["name"] == "inference" for o in objs), "inference 리소스가 없다")
     check("INFERENCE_URL" not in text, "INFERENCE_URL 이 없다")
     check("INFERENCE_BACKEND" not in backend_cfg, "backend-config 에 INFERENCE_BACKEND 가 없다(api 이미지 ENV 의 none 을 덮지 않는다)")
-    check(worker_cfg.get("INFERENCE_BACKEND") in ("yolo", "onnx"), f"worker-config INFERENCE_BACKEND 가 yolo/onnx 다 ({worker_cfg.get('INFERENCE_BACKEND')})")
+    check(worker_cfg.get("INFERENCE_BACKEND") in ("yolo", "onnx"), f"inference-worker-config INFERENCE_BACKEND 가 yolo/onnx 다 ({worker_cfg.get('INFERENCE_BACKEND')})")
 
     print("[3] 참조 무결성·비밀")
     problems = reference_problems(objs)
@@ -314,12 +314,12 @@ def check_env(env: str, show: bool) -> None:
     check(not any(o["kind"] == "Secret" for o in objs), "kind: Secret 이 렌더링 결과에 없다(비밀은 ESO 가 만든다)")
     pipeline = secrets_provided(objs).get("pipeline-secrets", set())
     check(pipeline == {"DB_USER", "DB_PASSWORD"}, "pipeline-secrets 는 DB 계정 2개뿐이다(Worker·Relay 최소 권한)")
-    for name in ("worker", "relay"):
+    for name in ("inference-worker", "relay"):
         refs = [s["secretRef"]["name"] for c in containers_of(idx[("Deployment", name)]) for s in c.get("envFrom", []) if "secretRef" in s]
         check(refs == ["pipeline-secrets"], f"{name} 는 pipeline-secrets 만 쓴다 ({refs})")
-    worker_env_order = [s.get("configMapRef", {}).get("name") for s in idx[("Deployment", "worker")]["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
-    check([base_name(n) for n in worker_env_order if n].index("worker-config") > [base_name(n) for n in worker_env_order if n].index("backend-config"),
-          "worker 의 envFrom 에서 worker-config 가 backend-config 뒤에 온다(같은 키는 뒤가 이긴다)")
+    worker_env_order = [s.get("configMapRef", {}).get("name") for s in idx[("Deployment", "inference-worker")]["spec"]["template"]["spec"]["containers"][0]["envFrom"]]
+    check([base_name(n) for n in worker_env_order if n].index("inference-worker-config") > [base_name(n) for n in worker_env_order if n].index("backend-config"),
+          "inference-worker 의 envFrom 에서 inference-worker-config 가 backend-config 뒤에 온다(같은 키는 뒤가 이긴다)")
 
     print("[4] sync-wave")
     wp = hpa_wave_problems(objs)
@@ -327,16 +327,16 @@ def check_env(env: str, show: bool) -> None:
         check(False, p)
     check(not wp, "HPA 가 대상 Deployment 보다 늦은 wave 다")
     w = {n: wave(idx[k]) for n, k in (("migrate", ("Job", "backend-migrate")), ("backend", ("Deployment", "backend")),
-                                       ("worker", ("Deployment", "worker")), ("relay", ("Deployment", "relay")),
-                                       ("keda", ("ScaledObject", "worker")))}
-    check(w["migrate"] < w["backend"] < w["worker"] == w["relay"] < w["keda"], f"순서: 마이그레이션 < backend < worker=relay < KEDA ({w})")
-    worker = idx[("Deployment", "worker")]
-    check(worker["spec"].get("replicas") == 0, "worker Deployment 는 replicas: 0 으로 만들어진다(이후 개수는 KEDA 가 정한다)")
+                                       ("inference-worker", ("Deployment", "inference-worker")), ("relay", ("Deployment", "relay")),
+                                       ("keda", ("ScaledObject", "inference-worker")))}
+    check(w["migrate"] < w["backend"] < w["inference-worker"] == w["relay"] < w["keda"], f"순서: 마이그레이션 < backend < inference-worker=relay < KEDA ({w})")
+    worker_dep = idx[("Deployment", "inference-worker")]
+    check(worker_dep["spec"].get("replicas") == 0, "inference-worker Deployment 는 replicas: 0 으로 만들어진다(이후 개수는 KEDA 가 정한다)")
 
     print(f"[5] {env} 설계값")
     hpa = idx[("HorizontalPodAutoscaler", "backend")]["spec"]
     fe = idx[("Deployment", "frontend")]["spec"]["replicas"]
-    so = idx[("ScaledObject", "worker")]["spec"]
+    so = idx[("ScaledObject", "inference-worker")]["spec"]
     pdbs = {o["metadata"]["name"] for o in objs if o["kind"] == "PodDisruptionBudget"}
     spread = {n: idx[("Deployment", n)]["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["whenUnsatisfiable"] for n in ("backend", "frontend")}
     if env == "dev":
@@ -360,7 +360,7 @@ def check_env(env: str, show: bool) -> None:
         return {k.replace("Probe", "") for k in c if k.endswith("Probe")}
     check(probes("backend") == {"startup", "readiness", "liveness"}, f"backend probe {sorted(probes('backend'))}")
     check({"readiness", "liveness"} <= probes("frontend"), f"frontend probe {sorted(probes('frontend'))}")
-    check({"startup", "liveness"} <= probes("worker") and {"startup", "liveness"} <= probes("relay"), "worker, relay 에 startup·liveness probe")
+    check({"startup", "liveness"} <= probes("inference-worker") and {"startup", "liveness"} <= probes("relay"), "inference-worker, relay 에 startup·liveness probe")
     for name in ("backend", "frontend"):
         c = idx[("Deployment", name)]["spec"]["template"]["spec"]["containers"][0]
         check("preStop" in c.get("lifecycle", {}), f"{name} 에 preStop(ALB 타깃 해제를 기다린다)")
@@ -386,7 +386,7 @@ def check_env(env: str, show: bool) -> None:
     ap = argocd_problems(env)
     for p in ap:
         check(False, p)
-    check(not ap, f"argocd/envs/{env} 의 앱 5개가 이 환경의 경로를 가리키고 worker replicas 를 무시한다")
+    check(not ap, f"argocd/envs/{env} 의 앱 5개가 이 환경의 경로를 가리키고 inference-worker replicas 를 무시한다")
     sc = [o for o in objs if o["kind"] == "ScaledObject"]
     clash = [h["metadata"]["name"] for h in objs if h["kind"] == "HorizontalPodAutoscaler" and h["spec"]["scaleTargetRef"]["name"] in {s["spec"]["scaleTargetRef"]["name"] for s in sc}]
     check(not clash, f"KEDA 대상 Deployment 에 별도 HPA 가 없다(충돌) {clash}")

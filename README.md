@@ -15,7 +15,7 @@ prod: dev 에서 검증된 같은 이미지를 승격(promote)한다. 방식은 
 
 ## 현재 배포 구성
 
-- 비동기 구조: backend(API), frontend, worker(AI 판정), relay(아웃박스 재발행)
+- 비동기 구조: backend(API), frontend, inference-worker(AI 판정), relay(아웃박스 재발행)
 - dev 와 prod 는 **별도 클러스터**이고 각자의 Argo CD 가 자기 환경 경로만 봅니다.
 - Phase 1 의 `inference` 서비스는 없습니다.
 

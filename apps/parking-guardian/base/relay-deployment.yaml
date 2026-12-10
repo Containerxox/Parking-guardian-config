@@ -96,4 +96,4 @@ spec:
             limits:
               memory: 256Mi
 
-          # probe 없음(HTTP 서버가 없다). worker-deployment.yaml 의 같은 항목 참고.
+          # probe 없음(HTTP 서버가 없다). inference-worker-deployment.yaml 의 같은 항목 참고.

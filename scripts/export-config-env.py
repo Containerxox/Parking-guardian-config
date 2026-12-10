@@ -84,7 +84,7 @@ def build_values(shared: dict, network: dict, data: dict, model_version: str) ->
         "MODEL_VERSION": model_version,
         "ECR_BACKEND": ecr["backend"],
         "ECR_FRONTEND": ecr["frontend"],
-        "ECR_WORKER": ecr["worker"],
+        "ECR_INFERENCE_WORKER": ecr["inference-worker"],
         "APP_HOST": data["app_fqdn"],
         "ACM_CERTIFICATE_ARN": data["acm_certificate_arn"],
         "ALB_SECURITY_GROUP_ID": network["alb_security_group_id"],

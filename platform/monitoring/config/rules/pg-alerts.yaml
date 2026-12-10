@@ -15,28 +15,28 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   groups:
-    - name: parking-guardian.worker
+    - name: parking-guardian.inference-worker
       rules:
         # Worker 가 목표 개수보다 적게 Ready 이다 = 사진 판정 처리 용량 부족(큐 적체·E2E 악화로 이어진다).
         # 오탐: Worker 롤링·새 Pod 기동은 모델 로딩이 있어 보통 1~2분 걸린다 -> for 5m 로 흡수. 복구: Ready 수 >= 목표(spec) 가 되면 자동 해소.
         - alert: PGWorkerNotReady
           expr: |
-            kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="worker"}
+            kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"}
               < on (namespace, deployment)
-            kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}
+            kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "Worker Ready 부족: {{ $value }}개 Ready (목표보다 적음)"
-            description: "worker Deployment 의 Ready Pod 가 목표(spec)보다 5분 넘게 적다. 사진 판정 용량이 줄어 큐가 쌓일 수 있다. kubectl -n parking-guardian get pods -l app.kubernetes.io/name=worker"
+            description: "inference-worker Deployment 의 Ready Pod 가 목표(spec)보다 5분 넘게 적다. 사진 판정 용량이 줄어 큐가 쌓일 수 있다. kubectl -n parking-guardian get pods -l app.kubernetes.io/name=inference-worker"
         # Worker 가 하나도 Ready 가 아니다 = 판정이 전혀 처리되지 않는다(접수는 계속되어 큐에 쌓인다). 위 경고와 alertname 이 달라 둘 다 울린다(critical 이 먼저 눈에 띈다).
         # 복구: Ready >= 1 이 되면 자동 해소.
         - alert: PGWorkerDown
           expr: |
-            (kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="worker"} == 0)
+            (kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"} == 0)
               and on (namespace, deployment)
-            (kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"} > 0)
+            (kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"} > 0)
           for: 2m
           labels:
             severity: critical
@@ -61,15 +61,15 @@ spec:
         # "지표가 없어서 정상처럼 보이는" 오해를 막는 안전장치(E2E·오류 알림은 지표가 없으면 침묵한다). 복구: 타깃 UP.
         - alert: PGWorkerMetricsMissing
           expr: |
-            absent(up{job="parking-guardian/worker"} == 1)
+            absent(up{job="parking-guardian/inference-worker"} == 1)
               and on ()
-            (max(kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}) > 0)
+            (max(kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}) > 0)
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "Worker 지표를 읽을 수 없다"
-            description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
+            description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor inference-worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
     - name: parking-guardian.http
       rules:
         # 5xx 비율이 5% 를 넘는다 = 접수·관리자 API 오류(DB·S3·SQS 연결 문제 등). 헬스체크 라우트는 제외하고 "실제 트래픽" 기준으로 본다.

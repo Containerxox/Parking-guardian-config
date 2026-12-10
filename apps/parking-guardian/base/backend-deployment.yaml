@@ -1,5 +1,5 @@
 # backend (= API): Flask API. 사진 판정(AI)은 하지 않는다: 접수 API 가 사진을 S3 에, 작업을 DB 에 기록하고 SQS 로 보내면 Worker 가 판정한다.
-# 이미지는 Dockerfile 의 `api` 타깃(torch / YOLOv5 / OpenCV 없음, 이미지 ENV INFERENCE_BACKEND=none). 모델 다운로드는 worker 가 한다.
+# 이미지는 Dockerfile 의 `api` 타깃(torch / YOLOv5 / OpenCV 없음, 이미지 ENV INFERENCE_BACKEND=none). 모델 다운로드는 inference-worker 가 한다.
 # Pod 수는 HPA(backend-hpa.yaml)가 정하고 범위는 overlay 가 정한다(dev 1~2, prod 2~4).
 #
 # 시작 순서: backend 컨테이너(gunicorn 기동 → /readyz 가 DB 만 확인하고 200). AI 는 이 프로세스 밖(Worker)에 있어서 readiness 에 넣지 않는다:
@@ -36,7 +36,7 @@ spec:
       labels:
         app.kubernetes.io/name: backend
     spec:
-      serviceAccountName: backend # Pod Identity 로 사진 버킷 Put/Get 만 (모델 권한 없음. 모델은 worker 가 읽는다)
+      serviceAccountName: backend # Pod Identity 로 사진 버킷 Put/Get 만 (모델 권한 없음. 모델은 inference-worker 가 읽는다)
       automountServiceAccountToken: false
 
       # 분산은 "가능하면" 이다(preferred). Prototype 은 required 였지만, 3노드에서 API 와 AI 가 공존하려면 api 끼리도 한 노드에
@@ -90,7 +90,7 @@ spec:
           # ALB 가 재사용하려는 유휴 연결을 서버가 먼저 닫는 경합이 생길 수 있다(즉시 실패형 502). 서버 값을 ALB 보다 크게 둔다.
           # 반드시 ingress.yaml 의 ALB idle_timeout(120초)보다 커야 한다. Dockerfile CMD 에 --keep-alive 가 없어 이 환경변수가 적용되고,
           # 명령줄의 --workers/--threads/--timeout 은 그대로다(컨테이너에서 유효 설정 계산으로 확인).
-          # 일부러 backend-config(ConfigMap)에 넣지 않았다: 이 값은 backend Pod 에만 필요하고, backend-config 는 worker·relay·migrate Job 도 읽는다.
+          # 일부러 backend-config(ConfigMap)에 넣지 않았다: 이 값은 backend Pod 에만 필요하고, backend-config 는 inference-worker·relay·migrate Job 도 읽는다.
           # backend-config 가 바뀌면 그것들이 모두 롤링되므로, Pod 하나에만 필요한 값은 여기(Deployment)에 둔다.
           # 종료 시간: 유휴 keep-alive 연결이 graceful_timeout(30초)까지 남아 Pod 종료가 약 3초 → 최대 30초로 길어진다(preStop 10 + 30 = 40 ≤ 45초).
           env:

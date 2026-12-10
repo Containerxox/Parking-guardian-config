@@ -27,7 +27,7 @@ images:
     newTag: "unset"
   - name: parking-guardian/frontend
     newTag: "unset"
-  - name: parking-guardian/worker
+  - name: parking-guardian/inference-worker
     newTag: "unset"
 
 # dev 는 base 기본값(backend HPA 1~2, frontend 1, Worker KEDA 0~1, PDB 없음, AZ 분산 "가능하면")을 그대로 쓴다.

@@ -259,20 +259,20 @@ def inference():
 
 # ---------------------------------------------------------------------------
 # Phase 2 (2026-11-06 관측성 1단계): 이미 수집 중인 지표(backend /metrics, kube-state-metrics, cAdvisor, node-exporter)만 쓴다.
-# relay·worker 지표(큐 깊이, E2E 등)는 2·3단계에서 앱 계측과 함께 별도 대시보드로 추가한다.
+# relay·inference-worker 지표(큐 깊이, E2E 등)는 2·3단계에서 앱 계측과 함께 별도 대시보드로 추가한다.
 # ---------------------------------------------------------------------------
 P2_GENERAL = 'route!~"/api/v1/device/.*|.*/healthz|.*/readyz|unmatched"'   # 관리자 UI 가 쓰는 라우트
 P2_INTAKE = 'route="/api/v1/device/detection-jobs"'                     # 사진 접수(202). 판정은 Worker 가 나중에 한다
 P2_HEARTBEAT = 'route="/api/v1/device/heartbeat"'
 P2_TRAFFIC = 'route!~".*/(healthz|readyz)"'                              # 헬스체크를 뺀 실제 트래픽(알림 규칙 PGHttp5xxRateHigh 와 같은 정의)
-APP_PODS = 'container=~"backend|worker|relay|frontend"'
+APP_PODS = 'container=~"backend|inference-worker|relay|frontend"'
 
 
 def overview_phase2():
     P = []
     P.append(text(
         "**Service Overview (Phase 2)** 위에서 아래로: ① 접수(장비→backend, 202 = 접수 성공이며 판정은 Worker 가 나중에 한다) → ② 응답 시간 → ③ 오류 → ④ 앱별 Ready·재시작. "
-        "큐 깊이·E2E 는 relay/worker 계측(2·3단계) 후 `SQS & Async Pipeline` 에 추가된다. 아래 값은 모두 이미 수집 중인 지표다.", 0, 0, 24, 3))
+        "큐 깊이·E2E 는 relay/inference-worker 계측(2·3단계) 후 `SQS & Async Pipeline` 에 추가된다. 아래 값은 모두 이미 수집 중인 지표다.", 0, 0, 24, 3))
 
     P.append(panel("① 사진 접수 (req/s, 상태 코드별)", [
         q(f'sum by (status) (rate(http_request_duration_seconds_count{{{NS}, {P2_INTAKE}}}[1m]))', "{{status}}", None),
@@ -317,9 +317,9 @@ def overview_phase2():
         q(f'sum by (deployment) (kube_deployment_spec_replicas{{{NS}}})', "목표 {{deployment}}", None, **{"custom.lineStyle": {"fill": "dash", "dash": [10, 10]}}),
     ], 0, 26, 8, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("lastNotNull",), desc="실선 = Ready, 점선 = 목표(spec). Worker 가 목표보다 낮으면 알림 PGWorkerNotReady."))
     P.append(panel("④ Worker: KEDA/HPA 현재·목표 replica", [
-        q(f'kube_horizontalpodautoscaler_status_current_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-worker"}}', "현재", BLUE),
-        q(f'kube_horizontalpodautoscaler_status_desired_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-worker"}}', "목표", ORANGE),
-        q(f'kube_horizontalpodautoscaler_spec_max_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-worker"}}', "최대", BLUE_LIGHT),
+        q(f'kube_horizontalpodautoscaler_status_current_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-inference-worker"}}', "현재", BLUE),
+        q(f'kube_horizontalpodautoscaler_status_desired_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-inference-worker"}}', "목표", ORANGE),
+        q(f'kube_horizontalpodautoscaler_spec_max_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-inference-worker"}}', "최대", BLUE_LIGHT),
     ], 8, 26, 8, 8, unit="short", decimals=0, legend_calcs=("lastNotNull",), desc="기본 구성은 고정 2(min=max=2). 확장 실험 때만 움직인다."))
     P.append(panel("④ 컨테이너 재시작 (최근 1시간 증가분)", [
         q(f'sum by (pod, container) (increase(kube_pod_container_status_restarts_total{{{NS}}}[1h]))', "{{pod}}/{{container}}", None),
@@ -347,7 +347,7 @@ def infrastructure_phase2():
 
     P.append(panel("앱 CPU 사용 (코어, Pod 별)", [
         q(f'sum by (pod) (rate(container_cpu_usage_seconds_total{{{NS}, {APP_PODS}}}[2m]))', "{{pod}}"),
-    ], 0, 11, 12, 8, unit="short", decimals=2, color_by_name=True, desc="backend·worker·relay·frontend. Worker 는 추론 중 1코어 근처(요청 1코어)."))
+    ], 0, 11, 12, 8, unit="short", decimals=2, color_by_name=True, desc="backend·inference-worker·relay·frontend. Worker 는 추론 중 1코어 근처(요청 1코어)."))
     P.append(panel("앱 메모리 working set (Pod 별)", [
         q(f'sum by (pod) (container_memory_working_set_bytes{{{NS}, {APP_PODS}}})', "{{pod}}"),
     ], 12, 11, 12, 8, unit="bytes", color_by_name=True, desc="Worker 는 모델로 약 0.9 GiB(limit 2 GiB), backend 약 0.15 GiB."))
@@ -417,20 +417,20 @@ def pipeline_phase2():
     ], 16, 19, 8, 7, kind="state-timeline", desc="Prometheus 가 Relay /metrics 를 긁는 중인가. 빨강 = DOWN, No data = 대상 없음(PodMonitor 미배포)."))
 
     P.append(panel("Worker: Ready 대 목표", [
-        q(f'sum(kube_deployment_status_replicas_ready{{{NS}, deployment="worker"}})', "Ready", BLUE),
-        q(f'sum(kube_deployment_spec_replicas{{{NS}, deployment="worker"}})', "목표", BLUE_LIGHT),
+        q(f'sum(kube_deployment_status_replicas_ready{{{NS}, deployment="inference-worker"}})', "Ready", BLUE),
+        q(f'sum(kube_deployment_spec_replicas{{{NS}, deployment="inference-worker"}})', "목표", BLUE_LIGHT),
     ], 0, 26, 12, 7, unit="short", decimals=0, legend_calcs=("lastNotNull",), desc="적체가 늘 때 함께 본다. Ready < 목표 = 알림 PGWorkerNotReady."))
     P.append(panel("Worker: KEDA/HPA 현재·목표 replica", [
-        q(f'kube_horizontalpodautoscaler_status_current_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-worker"}}', "현재", BLUE),
-        q(f'kube_horizontalpodautoscaler_status_desired_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-worker"}}', "목표", ORANGE),
+        q(f'kube_horizontalpodautoscaler_status_current_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-inference-worker"}}', "현재", BLUE),
+        q(f'kube_horizontalpodautoscaler_status_desired_replicas{{{NS}, horizontalpodautoscaler="keda-hpa-inference-worker"}}', "목표", ORANGE),
     ], 12, 26, 12, 7, unit="short", decimals=0, legend_calcs=("lastNotNull",), desc="기본 구성은 고정 2. 확장 실험에서만 움직인다."))
 
     return dashboard("pg2-pipeline", "Parking Guardian / SQS & Async Pipeline (Phase 2)", P, ["parking-guardian", "phase2"], time_from="now-1h")
 
 
 def ai_inference_e2e():
-    """AI Inference & E2E (관측성 3단계): worker /metrics(PodMonitor worker). 값을 알 수 없을 때는 'No data'(0 으로 대체하지 않는다)."""
-    W = 'job="parking-guardian/worker"'
+    """AI Inference & E2E (관측성 3단계): inference-worker /metrics(PodMonitor inference-worker). 값을 알 수 없을 때는 'No data'(0 으로 대체하지 않는다)."""
+    W = 'job="parking-guardian/inference-worker"'
     P = []
     P.append(text(
         "**AI Inference & E2E** 사진이 Worker 에서 판정되어 DB 에 저장되기까지. **E2E = 서버 기준**: detection_jobs.received_at(API 가 사진을 받은 서버 시각)부터 "
@@ -486,7 +486,7 @@ def ai_inference_e2e():
     ], 16, 26, 8, 7, unit="s", legend_calcs=("lastNotNull",), desc="마지막 성공한 로딩의 디스크 → 메모리 시간과 로딩 직후 첫 추론 시간."))
 
     P.append(panel("Worker 수집 상태 (초록 = UP)", [
-        q('max by (pod) (up{job="parking-guardian/worker"})', "{{pod}}"),
+        q('max by (pod) (up{job="parking-guardian/inference-worker"})', "{{pod}}"),
     ], 0, 33, 12, 6, kind="state-timeline", desc="Prometheus 가 Worker /metrics 를 긁는 중인가. 빨강 = DOWN, No data = 대상 없음(PodMonitor 미배포). 알림 PGWorkerMetricsMissing."))
     P.append(panel("시간 측정 건너뜀 (최근 1시간, 건)", [
         q('sum by (metric, reason) (increase(pg_worker_timing_skipped_total[1h]))', "{{metric}} / {{reason}}", None),

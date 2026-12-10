@@ -27,7 +27,7 @@
    },
    "options": {
     "mode": "markdown",
-    "content": "**Service Overview (Phase 2)** 위에서 아래로: ① 접수(장비→backend, 202 = 접수 성공이며 판정은 Worker 가 나중에 한다) → ② 응답 시간 → ③ 오류 → ④ 앱별 Ready·재시작. 큐 깊이·E2E 는 relay/worker 계측(2·3단계) 후 `SQS & Async Pipeline` 에 추가된다. 아래 값은 모두 이미 수집 중인 지표다."
+    "content": "**Service Overview (Phase 2)** 위에서 아래로: ① 접수(장비→backend, 202 = 접수 성공이며 판정은 Worker 가 나중에 한다) → ② 응답 시간 → ③ 오류 → ④ 앱별 Ready·재시작. 큐 깊이·E2E 는 relay/inference-worker 계측(2·3단계) 후 `SQS & Async Pipeline` 에 추가된다. 아래 값은 모두 이미 수집 중인 지표다."
    },
    "id": 1
   },
@@ -933,17 +933,17 @@
    },
    "targets": [
     {
-     "expr": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-worker\"}",
+     "expr": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
      "legendFormat": "현재",
      "refId": "A"
     },
     {
-     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-worker\"}",
+     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
      "legendFormat": "목표",
      "refId": "B"
     },
     {
-     "expr": "kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-worker\"}",
+     "expr": "kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"parking-guardian\", horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
      "legendFormat": "최대",
      "refId": "C"
     }

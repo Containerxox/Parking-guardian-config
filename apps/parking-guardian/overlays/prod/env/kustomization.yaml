@@ -27,7 +27,7 @@ images:
     newTag: "unset"
   - name: parking-guardian/frontend
     newTag: "unset"
-  - name: parking-guardian/worker
+  - name: parking-guardian/inference-worker
     newTag: "unset"
 
 patches:
@@ -71,7 +71,7 @@ patches:
   # SQS FIFO 는 MessageGroupId 별로 순서대로 처리하므로 Worker 를 늘려도 한 그룹은 병렬로 처리되지 않는다(Stage 8 에서 검증).
   - target:
       kind: ScaledObject
-      name: worker
+      name: inference-worker
     patch: |-
       - op: replace
         path: /spec/minReplicaCount

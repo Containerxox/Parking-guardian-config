@@ -6,7 +6,7 @@
 #   (backend-deployment.yaml 의 anti-affinity, topologySpread) 하나가 죽어도 다른 하나가 서비스한다. dev 는 비용 때문에 1개를 허용한다.
 #
 # 왜 CPU 인가: 시작값이다. API 는 DB 와 S3 를 기다리는 시간이 길어 CPU 가 낮게 나올 수 있다. 요청 200m 의 70% 는 140m 이고 이 값은 부하 측정으로 다시 정한다.
-#   Worker 의 확장은 이 HPA 가 아니라 SQS 대기 수 기반 KEDA(worker-scaledobject.yaml)가 맡는다.
+#   Worker 의 확장은 이 HPA 가 아니라 SQS 대기 수 기반 KEDA(inference-worker-scaledobject.yaml)가 맡는다.
 #
 # 노드 배치와 롤링 업데이트: 최대 상태에서 롤링 업데이트를 하면 surge Pod 한 개가 들어갈 자리가 없을 수 있다. maxUnavailable 0 이라 서비스는
 #   끊기지 않고 롤링이 지연될 뿐이다(Stage 8 에서 Karpenter 노드 확장과 함께 검증한다).

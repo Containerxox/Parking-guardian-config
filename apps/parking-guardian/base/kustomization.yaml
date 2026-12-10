@@ -21,7 +21,7 @@ labels:
 resources:
   - namespace.yaml
   - serviceaccount-backend.yaml
-  - serviceaccount-worker.yaml # Pod Identity 역할 <prefix>-worker (infra cluster 모듈 iam.tf)
+  - serviceaccount-inference-worker.yaml # Pod Identity 역할 <prefix>-worker (infra cluster 모듈 iam.tf)
   - serviceaccount-relay.yaml  # Pod Identity 역할 <prefix>-relay
   - externalsecret.yaml
   - externalsecret-pipeline.yaml # Worker·Relay 전용. DB 계정 2개만 (JWT·시드 비밀 없음)
@@ -30,9 +30,9 @@ resources:
   - backend-service.yaml
   - backend-hpa.yaml         # sync-wave 3. Pod 수 범위는 overlay 가 정한다
   - backend-podmonitor.yaml  # Prometheus 스크레이프(CRD 는 monitoring 앱이 설치)
-  - worker-deployment.yaml   # sync-wave 4. 판별 Worker (flask judge-worker, 모델을 프로세스 안에서 실행). Service 없음
-  - worker-podmonitor.yaml
-  - worker-scaledobject.yaml # sync-wave 5. KEDA(SQS 대기 수). CRD 는 keda 앱이 설치
+  - inference-worker-deployment.yaml   # sync-wave 4. 판별 Worker (flask judge-worker, 모델을 프로세스 안에서 실행). Service 없음
+  - inference-worker-podmonitor.yaml
+  - inference-worker-scaledobject.yaml # sync-wave 5. KEDA(SQS 대기 수). CRD 는 keda 앱이 설치
   - relay-deployment.yaml    # sync-wave 4. 아웃박스 Relay (flask outbox-relay). Service 없음
   - relay-podmonitor.yaml
   - frontend-deployment.yaml
@@ -47,7 +47,7 @@ resources:
 # INFERENCE_BACKEND 를 여기에 두지 않는 이유(2026-12 변경):
 #   backend(api) 이미지는 AI 패키지가 없고 이미지 ENV 가 INFERENCE_BACKEND=none 이다. 예전 Phase 1 의 http(AI 서비스 호출)는
 #   앱에서 제거되어 알 수 없는 값이면 시작 때 ValueError 가 난다. 그래서 backend-config 에 이 키를 넣으면 안 된다
-#   (envFrom 이 이미지 ENV 를 덮는다). Worker 만 worker-config 로 yolo 를 명시한다.
+#   (envFrom 이 이미지 ENV 를 덮는다). Worker 만 inference-worker-config 로 yolo 를 명시한다.
 configMapGenerator:
   - name: backend-config
     literals:
@@ -60,14 +60,14 @@ configMapGenerator:
       - EMAIL_BACKEND=console     # SES 는 이번 재설계 범위 밖
       # SEED_DEMO_DATA 는 환경마다 다르다(dev=1, prod=0). overlay 가 넣는다.
 
-  # 큐 설정. backend(API)·worker·relay 가 쓴다. SQS_QUEUE_URL / SQS_DLQ_URL 은 Terraform 출력값이라 config.env 에 있다.
+  # 큐 설정. backend(API)·inference-worker·relay 가 쓴다. SQS_QUEUE_URL / SQS_DLQ_URL 은 Terraform 출력값이라 config.env 에 있다.
   - name: queue-config
     literals:
       - QUEUE_BACKEND=sqs # none 이면 접수 API(POST /device/detection-jobs)가 404
 
-  # worker 전용 설정. 모델 경로(/models/default.pt, last.pt)와 YOLOV5_DIR 은 worker 이미지의 ENV 에 있다.
-  # (envFrom 에서 worker-config 가 backend-config 뒤에 오므로 같은 키가 겹치면 이쪽이 이긴다)
-  - name: worker-config
+  # inference-worker 전용 설정. 모델 경로(/models/default.pt, last.pt)와 YOLOV5_DIR 은 inference-worker 이미지의 ENV 에 있다.
+  # (envFrom 에서 inference-worker-config 가 backend-config 뒤에 오므로 같은 키가 겹치면 이쪽이 이긴다)
+  - name: inference-worker-config
     literals:
       - INFERENCE_BACKEND=yolo       # 프로세스 안에서 PyTorch 로 모델을 돌린다. Stage 3(ONNX 비교) 결과에 따라 onnx 로 바꿀 수 있다
       - TORCH_NUM_THREADS=1          # 시작값. 부하 측정으로 정한다

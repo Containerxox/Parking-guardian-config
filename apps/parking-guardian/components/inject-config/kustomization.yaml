@@ -97,17 +97,17 @@ replacements:
         options:
           delimiter: ":"
           index: 0
-  # Phase 2 Worker 이미지 (ECR 리포지토리 worker. 아직 없다: config.env 의 ECR_WORKER 는 이름 규칙으로 계산한 값)
+  # Phase 2 Worker 이미지 (ECR 리포지토리 inference-worker. 아직 없다: config.env 의 ECR_INFERENCE_WORKER 는 이름 규칙으로 계산한 값)
   - source:
       kind: ConfigMap
       name: backend-config
-      fieldPath: data.ECR_WORKER
+      fieldPath: data.ECR_INFERENCE_WORKER
     targets:
       - select:
           kind: Deployment
-          name: worker
+          name: inference-worker
         fieldPaths:
-          - spec.template.spec.containers.[name=worker].image
+          - spec.template.spec.containers.[name=inference-worker].image
         options:
           delimiter: ":"
           index: 0
@@ -119,7 +119,7 @@ replacements:
     targets:
       - select:
           kind: ScaledObject
-          name: worker
+          name: inference-worker
         fieldPaths:
           - spec.triggers.0.metadata.queueURL
   - source:
@@ -129,7 +129,7 @@ replacements:
     targets:
       - select:
           kind: ScaledObject
-          name: worker
+          name: inference-worker
         fieldPaths:
           - spec.triggers.0.metadata.awsRegion
   # Ingress: 호스트, 인증서 ARN, ALB SG. 어노테이션 키에 "." 과 "/" 가 있어 [ ] 로 감싼다.

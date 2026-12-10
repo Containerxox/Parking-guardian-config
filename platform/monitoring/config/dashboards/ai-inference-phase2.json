@@ -545,17 +545,17 @@
    },
    "targets": [
     {
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/worker\",stage=\"decode\"}[5m])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/inference-worker\",stage=\"decode\"}[5m])))",
      "legendFormat": "디코드",
      "refId": "A"
     },
     {
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/worker\",stage=\"window\"}[5m])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/inference-worker\",stage=\"window\"}[5m])))",
      "legendFormat": "앞유리 탐지",
      "refId": "B"
     },
     {
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/worker\",stage=\"sticker\"}[5m])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(pg_inference_stage_seconds_bucket{job=\"parking-guardian/inference-worker\",stage=\"sticker\"}[5m])))",
      "legendFormat": "스티커 탐지",
      "refId": "C"
     }
@@ -659,7 +659,7 @@
    },
    "targets": [
     {
-     "expr": "sum by (verdict, outcome) (rate(pg_inference_requests_total{job=\"parking-guardian/worker\"}[5m]))",
+     "expr": "sum by (verdict, outcome) (rate(pg_inference_requests_total{job=\"parking-guardian/inference-worker\"}[5m]))",
      "legendFormat": "{{verdict}} / {{outcome}}",
      "refId": "A"
     }
@@ -716,7 +716,7 @@
    },
    "targets": [
     {
-     "expr": "max by (pod) (pg_inference_model_state{job=\"parking-guardian/worker\",pg_inference_model_state=\"ready\"})",
+     "expr": "max by (pod) (pg_inference_model_state{job=\"parking-guardian/inference-worker\",pg_inference_model_state=\"ready\"})",
      "legendFormat": "{{pod}}",
      "refId": "A"
     }
@@ -770,12 +770,12 @@
    },
    "targets": [
     {
-     "expr": "max by (pod) (pg_model_load_seconds{job=\"parking-guardian/worker\"})",
+     "expr": "max by (pod) (pg_model_load_seconds{job=\"parking-guardian/inference-worker\"})",
      "legendFormat": "로딩 {{pod}}",
      "refId": "A"
     },
     {
-     "expr": "max by (pod) (pg_model_first_inference_seconds{job=\"parking-guardian/worker\"})",
+     "expr": "max by (pod) (pg_model_first_inference_seconds{job=\"parking-guardian/inference-worker\"})",
      "legendFormat": "첫 추론 {{pod}}",
      "refId": "B"
     }
@@ -862,7 +862,7 @@
    },
    "targets": [
     {
-     "expr": "max by (pod) (up{job=\"parking-guardian/worker\"})",
+     "expr": "max by (pod) (up{job=\"parking-guardian/inference-worker\"})",
      "legendFormat": "{{pod}}",
      "refId": "A"
     }

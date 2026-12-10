@@ -7,9 +7,9 @@ tests:
   # --- PGWorkerNotReady: 목표 2, Ready 1 이 계속 -> 5분이 지나야 warning. Ready 2 면 침묵 ---
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"}'
         values: '1x12'
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x12'
     alert_rule_test:
       - eval_time: 4m
@@ -18,15 +18,15 @@ tests:
       - eval_time: 7m
         alertname: PGWorkerNotReady
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: parking-guardian, deployment: worker}
+          - exp_labels: {severity: warning, namespace: parking-guardian, deployment: inference-worker}
             exp_annotations:
               summary: "Worker Ready 부족: 1개 Ready (목표보다 적음)"
-              description: "worker Deployment 의 Ready Pod 가 목표(spec)보다 5분 넘게 적다. 사진 판정 용량이 줄어 큐가 쌓일 수 있다. kubectl -n parking-guardian get pods -l app.kubernetes.io/name=worker"
+              description: "inference-worker Deployment 의 Ready Pod 가 목표(spec)보다 5분 넘게 적다. 사진 판정 용량이 줄어 큐가 쌓일 수 있다. kubectl -n parking-guardian get pods -l app.kubernetes.io/name=inference-worker"
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x12'
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x12'
     alert_rule_test:
       - eval_time: 10m
@@ -38,9 +38,9 @@ tests:
   # --- PGWorkerDown: 목표 2, Ready 0 이 2분 넘게 -> critical ---
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"}'
         values: '0x10'
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x10'
     alert_rule_test:
       - eval_time: 1m
@@ -49,7 +49,7 @@ tests:
       - eval_time: 4m
         alertname: PGWorkerDown
         exp_alerts:
-          - exp_labels: {severity: critical, namespace: parking-guardian, deployment: worker}
+          - exp_labels: {severity: critical, namespace: parking-guardian, deployment: inference-worker}
             exp_annotations:
               summary: "Worker 가 하나도 Ready 가 아니다"
               description: "목표 Worker 가 있는데 Ready 가 0개로 2분 넘게 이어진다. 사진 판정이 멈췄다. 복구: Worker Ready >= 1."
@@ -95,16 +95,16 @@ tests:
   # --- PGPodCrashLooping: 분당 1번씩 재시작(15분에 15번) -> 울림. 재시작이 멈추면(상수) 안 울림 ---
   - interval: 1m
     input_series:
-      - series: 'kube_pod_container_status_restarts_total{namespace="parking-guardian",pod="worker-x",container="worker"}'
+      - series: 'kube_pod_container_status_restarts_total{namespace="parking-guardian",pod="inference-worker-x",container="inference-worker"}'
         values: '0+1x20'
     alert_rule_test:
       - eval_time: 18m
         alertname: PGPodCrashLooping
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: parking-guardian, pod: worker-x, container: worker}
+          - exp_labels: {severity: warning, namespace: parking-guardian, pod: inference-worker-x, container: inference-worker}
             exp_annotations:
-              summary: "worker-x/worker 가 15분 안에 15번 재시작"
-              description: "OOMKilled 또는 반복 실패 가능성. kubectl -n parking-guardian describe pod worker-x 와 이전 로그(--previous)를 확인한다."
+              summary: "inference-worker-x/inference-worker 가 15분 안에 15번 재시작"
+              description: "OOMKilled 또는 반복 실패 가능성. kubectl -n parking-guardian describe pod inference-worker-x 와 이전 로그(--previous)를 확인한다."
   - interval: 1m
     input_series:
       - series: 'kube_pod_container_status_restarts_total{namespace="parking-guardian",pod="backend-x",container="backend"}'
@@ -116,7 +116,7 @@ tests:
   # --- PGPodPending: Pending 12분 -> 울림(10분 뒤), 5분 Pending 은 안 울림, 풀리면 해소 ---
   - interval: 1m
     input_series:
-      - series: 'kube_pod_status_phase{namespace="parking-guardian",pod="worker-new",phase="Pending"}'
+      - series: 'kube_pod_status_phase{namespace="parking-guardian",pod="inference-worker-new",phase="Pending"}'
         values: '1x12 0x5'
     alert_rule_test:
       - eval_time: 6m
@@ -125,10 +125,10 @@ tests:
       - eval_time: 12m
         alertname: PGPodPending
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: parking-guardian, pod: worker-new}
+          - exp_labels: {severity: warning, namespace: parking-guardian, pod: inference-worker-new}
             exp_annotations:
-              summary: "worker-new 가 10분 넘게 Pending"
-              description: "스케줄되지 못했다(노드 CPU 요청이 가득 찼거나 노드 문제). kubectl -n parking-guardian describe pod worker-new 의 Events 를 확인한다."
+              summary: "inference-worker-new 가 10분 넘게 Pending"
+              description: "스케줄되지 못했다(노드 CPU 요청이 가득 찼거나 노드 문제). kubectl -n parking-guardian describe pod inference-worker-new 의 Events 를 확인한다."
       - eval_time: 16m
         alertname: PGPodPending
         exp_alerts: []
@@ -332,7 +332,7 @@ tests:
             exp_annotations:
               summary: "파이프라인 지표를 읽을 수 없다(Relay 스크레이프·루프 또는 SQS 큐 깊이 조회)"
               description: "Relay /metrics 가 수집되지 않거나, Relay 루프가 멈췄거나, 큐 깊이 조회가 실패한다(sqs:GetQueueAttributes 권한 확인). 이 동안 SQS 적체·DLQ 알림은 판단할 수 없다(지표 없음 != 0)."
-  # =========================== 관측성 3단계: worker 규칙 ===========================
+  # =========================== 관측성 3단계: inference-worker 규칙 ===========================
   # --- PGE2EP95High: 버킷(le=10 에 60%, le=15 에 100%) -> p95 는 10~15 구간(>10) 이고 표본 충분 -> 울림 ---
   - interval: 1m
     input_series:
@@ -396,9 +396,9 @@ tests:
   # (a) Worker 목표 2, 스크레이프 up -> 침묵
   - interval: 1m
     input_series:
-      - series: 'up{job="parking-guardian/worker",pod="w-a"}'
+      - series: 'up{job="parking-guardian/inference-worker",pod="w-a"}'
         values: '1x20'
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x20'
     alert_rule_test:
       - eval_time: 15m
@@ -407,7 +407,7 @@ tests:
   # (b) Worker 목표 2 인데 up 시리즈가 없다 -> 5분 뒤 울림
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x20'
     alert_rule_test:
       - eval_time: 4m
@@ -419,13 +419,13 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "Worker 지표를 읽을 수 없다"
-              description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
+              description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor inference-worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
   # (c) up 이 0(DOWN)이어도 울린다
   - interval: 1m
     input_series:
-      - series: 'up{job="parking-guardian/worker",pod="w-a"}'
+      - series: 'up{job="parking-guardian/inference-worker",pod="w-a"}'
         values: '0x20'
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '2x20'
     alert_rule_test:
       - eval_time: 10m
@@ -434,11 +434,11 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "Worker 지표를 읽을 수 없다"
-              description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
+              description: "Prometheus 가 Worker /metrics(9102)를 5분 넘게 못 긁는다. PodMonitor inference-worker·Worker Pod 의 metrics 포트를 확인한다. 이 동안 E2E·처리 오류 알림은 판단할 수 없다(지표 없음 != 0)."
   # (d) Worker 를 일부러 0 으로 줄였다(목표 0) -> 침묵(PGWorkerDown 담당)
   - interval: 1m
     input_series:
-      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="worker"}'
+      - series: 'kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 12m
