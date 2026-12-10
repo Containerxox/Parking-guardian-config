@@ -1,0 +1,34 @@
+# dev 환경 overlay. base 공통 매니페스트 + dev 의 환경값(config.env)과 수치.
+# 렌더링: kubectl kustomize apps/parking-guardian/overlays/dev   (최상위 폴더. env/config.env 가 있어야 한다. 아래 참고)
+#
+# config.env 는 scripts/export-config-env.py --env dev 가 infra 리포의 terraform output 으로 만든다(식별자만, 자격 증명 없음).
+# Argo CD 가 Git 에서 kustomize 를 빌드하므로 Git 에 커밋한다. 저장소가 공개이므로 비밀번호·토큰·키는 절대 넣지 않는다
+# (그런 값은 Secrets Manager → ESO 로만 간다).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../base
+
+configMapGenerator:
+  - name: backend-config
+    behavior: merge # base 의 고정값 위에 환경값을 얹는다
+    envs:
+      - config.env
+    literals:
+      - SEED_DEMO_DATA=1 # dev 만: backend-migrate Job 이 flask seed 로 데모 관리자·장비를 만든다(없는 것만 만든다)
+
+# 이미지 태그. 앱 리포의 CI(build-push.yml)가 develop push 때 이 세 줄을 커밋한다(커밋 짧은 해시).
+# "unset" 은 아직 ECR 에 이미지가 없다는 뜻이다. 이 값으로 클러스터가 동기화되면 ImagePullBackOff 가 되므로
+# 첫 CI 가 태그를 쓴 "뒤에" Argo CD 에 이 경로를 등록한다. CI 의 정규식은 줄이 먼저 있어야 동작한다.
+# 반드시 따옴표로 감싼다: 해시가 숫자만으로 이뤄지면(예: 3993669) YAML 이 정수로 읽어 kustomize build 가 실패한다.
+images:
+  - name: parking-guardian/backend
+    newTag: "unset"
+  - name: parking-guardian/frontend
+    newTag: "unset"
+  - name: parking-guardian/worker
+    newTag: "unset"
+
+# dev 는 base 기본값(backend HPA 1~2, frontend 1, Worker KEDA 0~1, PDB 없음, AZ 분산 "가능하면")을 그대로 쓴다.
+# 한계: Pod 가 1개이므로 노드·AZ 하나가 죽으면 그 서비스는 잠시 중단된다. 비용을 줄이려는 의도된 선택이다.

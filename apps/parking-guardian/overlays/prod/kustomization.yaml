@@ -1,0 +1,16 @@
+# prod 환경의 최상위(Argo CD 가 이 폴더를 본다). 두 층으로 나눈 이유는 아래와 같다.
+#
+#   env/   base + 환경 수치 + config.env 병합 + images(태그)    ← 앱 리포 CI 가 이 안의 태그 줄을 갱신한다
+#   (여기) env/ 의 결과 위에 components/inject-config(replacements)를 적용한다
+#
+# 왜 한 층이 아닌가: kustomize 는 Component 의 변환을 overlay 자신의 images 보다 먼저 실행한다. 한 층에 두면
+#   replacements 가 이미지 이름 앞부분을 ECR 주소로 바꾼 뒤에 images 가 "parking-guardian/backend" 를 찾아 이름이 달라
+#   태그가 적용되지 않는다(렌더 결과가 :placeholder 로 남는다). 층을 나누면 images → replacements 순서가 보장된다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ./env
+
+components:
+  - ../../components/inject-config

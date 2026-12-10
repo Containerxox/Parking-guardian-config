@@ -1,0 +1,52 @@
+# backend(API) HPA: CPU 사용률로 Pod 수를 조절한다. 범위(최소·최대)는 환경마다 다르다: base 는 dev 값(1~2), prod overlay 가 2~4 로 바꾼다.
+#
+# 최대값은 **시작 기준**이다. 노드 자원과 실제 Pod 배치, 부하 측정(Stage 8)으로 확정한다.
+#
+# prod 가 최소 2개인 이유(무중단 운영): Pod 1개면 그 Pod 의 재시작·노드 교체·배포가 곧 API 중단이다. 2개를 서로 다른 노드·AZ 에 두면
+#   (backend-deployment.yaml 의 anti-affinity, topologySpread) 하나가 죽어도 다른 하나가 서비스한다. dev 는 비용 때문에 1개를 허용한다.
+#
+# 왜 CPU 인가: 시작값이다. API 는 DB 와 S3 를 기다리는 시간이 길어 CPU 가 낮게 나올 수 있다. 요청 200m 의 70% 는 140m 이고 이 값은 부하 측정으로 다시 정한다.
+#   Worker 의 확장은 이 HPA 가 아니라 SQS 대기 수 기반 KEDA(worker-scaledobject.yaml)가 맡는다.
+#
+# 노드 배치와 롤링 업데이트: 최대 상태에서 롤링 업데이트를 하면 surge Pod 한 개가 들어갈 자리가 없을 수 있다. maxUnavailable 0 이라 서비스는
+#   끊기지 않고 롤링이 지연될 뿐이다(Stage 8 에서 Karpenter 노드 확장과 함께 검증한다).
+#
+# Deployment 에서 replicas 를 지운 이유: Git 에 replicas: 1 이 남아 있으면 HPA 가 2 로 올릴 때 Argo CD selfHeal 이 1 로 되돌린다.
+#   replicas 필드가 없으면 Argo CD 는 그 필드를 비교하지 않는다(Kubernetes 문서도 HPA 대상에선 replicas 를 빼라고 권한다).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/name: backend
+  annotations:
+    argocd.argoproj.io/sync-wave: "3" # 대상 Deployment(wave 2)보다 뒤. wave 0 이면 대상이 없어 Degraded → Argo CD 가 wave 1·2 로 못 넘어간다
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: backend
+  minReplicas: 1 # base 는 dev 기준 최소값. prod overlay 가 2 로 올린다(무중단: 서로 다른 노드·AZ 에 하나씩)
+  maxReplicas: 2 # base 는 dev 기준. prod overlay 가 4 로 올린다. 최종 한도가 아니고 Stage 8 에서 부하 측정으로 정한다
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70 # 요청(200m) 대비. metrics-server 가 15초마다 재는 값의 평균
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0 # 올릴 땐 바로
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleDown:
+      # API Pod 는 가볍다(이미지 압축 84 MB, 모델 없음). 시작이 빨라 Prototype(300초)보다 짧게 둔다.
+      stabilizationWindowSeconds: 120
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60

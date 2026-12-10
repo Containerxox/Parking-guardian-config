@@ -1,0 +1,191 @@
+# Component: config.env 값(ConfigMap backend-config)을 매니페스트의 자리표시자에 채우는 replacements 모음.
+# dev, prod 두 overlay 가 같은 규칙을 쓰므로 한 곳에 둔다(복사하면 한쪽만 고치는 실수가 생긴다).
+#
+# 왜 base 가 아니라 Component 인가:
+#   replacements 의 source 인 backend-config 는 overlay 의 config.env 로 완성된다. base 만으로는 값이 없다.
+#   Component 는 이것을 포함한 overlay 의 렌더링 안에서 실행되므로, overlay 가 병합(merge)한 config.env 값을 읽는다.
+# 자리표시자(대문자 SNAKE_CASE 문자열)가 남아 있으면 렌더링 검사(scripts/check-render.py)가 실패시킨다.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+replacements:
+  # 비밀 이름 3개 → ExternalSecret (backend-secrets 의 4개 + RDS 2개, pipeline-secrets 의 RDS 2개)
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.SECRET_NAME_APP
+    targets:
+      - select:
+          kind: ExternalSecret
+          name: backend-secrets
+        fieldPaths:
+          - spec.data.[secretKey=SECRET_KEY].remoteRef.key
+          - spec.data.[secretKey=JWT_SECRET].remoteRef.key
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.SECRET_NAME_SEED
+    targets:
+      - select:
+          kind: ExternalSecret
+          name: backend-secrets
+        fieldPaths:
+          - spec.data.[secretKey=SEED_ADMIN_PASSWORD].remoteRef.key
+          - spec.data.[secretKey=SEED_DEVICE_KEY_SECRET].remoteRef.key
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.RDS_SECRET_ARN
+    targets:
+      - select:
+          kind: ExternalSecret
+          name: backend-secrets
+        fieldPaths:
+          - spec.data.[secretKey=DB_USER].remoteRef.key
+          - spec.data.[secretKey=DB_PASSWORD].remoteRef.key
+      # Phase 2: Worker·Relay 전용 Secret. 같은 RDS 비밀의 같은 두 키
+      - select:
+          kind: ExternalSecret
+          name: pipeline-secrets
+        fieldPaths:
+          - spec.data.[secretKey=DB_USER].remoteRef.key
+          - spec.data.[secretKey=DB_PASSWORD].remoteRef.key
+  # 이미지 레지스트리 주소 → Deployment image.
+  # image 는 images: 를 거친 뒤 "parking-guardian/backend:ffdb75e" 다. delimiter ":" 로 나눈 0번째(태그 앞부분)만
+  # ECR_BACKEND("<계정>.dkr.ecr.<리전>.amazonaws.com/parking-guardian/backend")로 바꾸면 태그는 그대로 남는다.
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ECR_BACKEND
+    targets:
+      - select:
+          kind: Deployment
+          name: backend
+        fieldPaths:
+          - spec.template.spec.containers.[name=backend].image
+        options:
+          delimiter: ":"
+          index: 0
+      # Phase 2 Relay 도 같은 backend(api) 이미지다
+      - select:
+          kind: Deployment
+          name: relay
+        fieldPaths:
+          - spec.template.spec.containers.[name=relay].image
+        options:
+          delimiter: ":"
+          index: 0
+      # 마이그레이션 Job 도 같은 backend 이미지. images: 의 태그가 먼저 붙고 여기서 레지스트리를 채운다
+      - select:
+          kind: Job
+          name: backend-migrate
+        fieldPaths:
+          - spec.template.spec.containers.[name=migrate].image
+        options:
+          delimiter: ":"
+          index: 0
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ECR_FRONTEND
+    targets:
+      - select:
+          kind: Deployment
+          name: frontend
+        fieldPaths:
+          - spec.template.spec.containers.[name=frontend].image
+        options:
+          delimiter: ":"
+          index: 0
+  # Phase 2 Worker 이미지 (ECR 리포지토리 worker. 아직 없다: config.env 의 ECR_WORKER 는 이름 규칙으로 계산한 값)
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ECR_WORKER
+    targets:
+      - select:
+          kind: Deployment
+          name: worker
+        fieldPaths:
+          - spec.template.spec.containers.[name=worker].image
+        options:
+          delimiter: ":"
+          index: 0
+  # Phase 2 KEDA: 큐 URL(계정 ID 가 들어 있다)과 리전을 ScaledObject 에 채운다
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.SQS_QUEUE_URL
+    targets:
+      - select:
+          kind: ScaledObject
+          name: worker
+        fieldPaths:
+          - spec.triggers.0.metadata.queueURL
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.AWS_REGION
+    targets:
+      - select:
+          kind: ScaledObject
+          name: worker
+        fieldPaths:
+          - spec.triggers.0.metadata.awsRegion
+  # Ingress: 호스트, 인증서 ARN, ALB SG. 어노테이션 키에 "." 과 "/" 가 있어 [ ] 로 감싼다.
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.APP_HOST
+    targets:
+      - select:
+          kind: Ingress
+          name: parking-guardian
+        fieldPaths:
+          - spec.rules.0.host
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ACM_CERTIFICATE_ARN
+    targets:
+      - select:
+          kind: Ingress
+          name: parking-guardian
+        fieldPaths:
+          - metadata.annotations.[alb.ingress.kubernetes.io/certificate-arn]
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ALB_SECURITY_GROUP_ID
+    targets:
+      - select:
+          kind: Ingress
+          name: parking-guardian
+        fieldPaths:
+          - metadata.annotations.[alb.ingress.kubernetes.io/security-groups]
+
+  # Ingress: ALB 이름(Terraform dns-record 가 이 이름으로 ALB 를 조회한다), 액세스 로그 버킷.
+  # load-balancer-attributes 는 마지막 항목이 버킷 이름이다. "=" 로 나눈 다섯 번째 조각(index 4)만 바꾼다.
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ALB_NAME
+    targets:
+      - select:
+          kind: Ingress
+          name: parking-guardian
+        fieldPaths:
+          - metadata.annotations.[alb.ingress.kubernetes.io/load-balancer-name]
+  - source:
+      kind: ConfigMap
+      name: backend-config
+      fieldPath: data.ALB_LOGS_BUCKET
+    targets:
+      - select:
+          kind: Ingress
+          name: parking-guardian
+        fieldPaths:
+          - metadata.annotations.[alb.ingress.kubernetes.io/load-balancer-attributes]
+        options:
+          delimiter: "="
+          index: 4

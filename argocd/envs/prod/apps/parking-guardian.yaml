@@ -1,0 +1,50 @@
+# 앱 1벌(apps/parking-guardian/). Argo CD 가 kustomize 를 돌려 kubectl kustomize 와 같은 결과를 만든다(config.env 가 Git 에 있어야 하는 이유).
+#
+# 변경 반영: 앱 리포 CI 가 kustomization.yaml 의 images: 태그를 커밋 → Argo CD 가 ≤120초 안에 폴링으로 감지 → diff → 자동 sync →
+#   Deployment 이미지 교체 → RollingUpdate(새 Pod Ready 뒤 옛 Pod 종료). 모델 버전(config.env), nginx.conf 변경도 같은 길.
+# 기존 리소스 인수: kubectl apply -k 로 만든 것과 이름·내용이 같으므로 첫 sync 는 추적 어노테이션만 추가한다(Pod 재시작 없음).
+# 이후 kubectl apply -k 는 하지 않는다. 손으로 바꾼 것은 selfHeal 이 Git 상태로 되돌린다.
+#
+# !! 이 Application 을 지우면 Ingress 가 지워져 ALB 가 사라진다(finalizer). 의도된 teardown 경로다. !!
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: parking-guardian
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Containerxox/Parking-guardian-config.git
+    targetRevision: main
+    path: apps/parking-guardian/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: parking-guardian
+  # worker Deployment 의 replicas 는 KEDA 가 정한다. Git 에는 처음 만들 때의 값 0 만 적혀 있다(apps/parking-guardian/worker-deployment.yaml).
+  # 이 항목이 없으면 selfHeal 이 KEDA 가 올린 개수를 0 으로 되돌려 처리 중인 Worker 를 죽인다.
+  #   - ignoreDifferences: diff 계산에서 제외 → 개수가 달라도 OutOfSync 가 아니고 selfHeal 도 일어나지 않는다.
+  #   - RespectIgnoreDifferences=true: sync 때도 제외 → 이미지 태그 변경 같은 sync 가 개수를 0 으로 덮어쓰지 않는다.
+  #     (Argo CD 문서: 리소스가 아직 없으면 원하는 상태를 그대로 적용한다 → 새 클러스터에서는 0 으로 태어난다.)
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: worker
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      prune: true    # Git 에서 지운 리소스는 클러스터에서도 지운다(해시 바뀐 옛 ConfigMap 정리 포함)
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # Namespace 는 kustomization 의 namespace.yaml 이 만든다(Argo CD 가 따로 만들면 소유가 둘로 갈린다)
+      - RespectIgnoreDifferences=true # 위 ignoreDifferences 를 sync 에도 적용한다
+    # 실패한 sync 는 기본적으로 같은 커밋에 다시 시도하지 않는다. PodMonitor 처럼 다른 앱(monitoring)의 CRD 에 의존하는 리소스가
+    # 있어 CRD 가 생길 때까지 몇 번 재시도한다(30s → 1m → 2m → 4m → 5m).
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

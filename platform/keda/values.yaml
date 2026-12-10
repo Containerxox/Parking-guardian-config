@@ -1,8 +1,8 @@
-# KEDA 차트(kedacore/keda 2.21.0) 값. argocd/apps/keda.yaml 이 $values/platform/keda/values.yaml 로 읽는다.
+# KEDA 차트(kedacore/keda 2.21.0) 값. argocd/envs/<환경>/apps/keda.yaml 이 $values/platform/keda/values.yaml 로 읽는다.
 # (platform/ 폴더의 platform Application 은 하위 폴더를 읽지 않는다. monitoring/values.yaml 과 같은 배치다.)
 #
 # 우리가 바꾸는 것은 리소스 요청뿐이다. 차트 기본값은 Pod 3개(operator / metrics-apiserver / admission-webhooks)가 각각 100m / 100Mi 를 요청하고
-# CPU limit 1코어를 거는데, 3노드에서 앱 Pod 가 노드 CPU 를 거의 다 쓰는 구성(scripts/check-phase2-render.py)에서는 합계 300m 도 못 쓴다.
+# CPU limit 1코어를 거는데, 3노드에서 앱 Pod 가 노드 CPU 를 거의 다 쓰는 구성에서는 합계 300m 도 못 쓴다.
 # KEDA 는 큐 길이를 15초마다 읽는 정도의 일이라 요청을 줄인다. CPU limit 은 두지 않는다(저장소 규칙). null 은 Helm 이 그 키를 지운다는 뜻이다.
 #
 # 호환성(2026-11-03 확인): KEDA 2.21 의 시험된 Kubernetes 범위 v1.34 ~ v1.36, 이 클러스터는 EKS 1.35. 차트의 kubeVersion 제약은 >=1.23.

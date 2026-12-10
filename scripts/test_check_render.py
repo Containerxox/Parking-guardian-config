@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""scripts/check-render.py 와 scripts/export-config-env.py 의 판단 로직 테스트.
+
+실행: python -m pytest scripts/test_check_render.py   (PYTHONUTF8=1)
+검사가 "통과만 하는" 검사가 아니라 실제로 잘못된 입력을 잡는지(부정 테스트)를 확인한다. 클러스터·AWS 는 쓰지 않는다.
+"""
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def _load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cr = _load("check_render", "check-render.py")
+ex = _load("export_config", "export-config-env.py")
+
+WAVE = "argocd.argoproj.io/sync-wave"
+
+
+def deployment(name, wave=None):
+    annotations = {WAVE: wave} if wave is not None else {}
+    return {"kind": "Deployment", "metadata": {"name": name, "annotations": annotations}}
+
+
+def hpa(name, wave=None, target=None):
+    annotations = {WAVE: wave} if wave is not None else {}
+    return {"kind": "HorizontalPodAutoscaler", "metadata": {"name": name, "annotations": annotations},
+            "spec": {"scaleTargetRef": {"kind": "Deployment", "name": target or name}}}
+
+
+# --- sync-wave ---------------------------------------------------------------------------------------------------------
+
+def test_an_hpa_without_a_wave_is_reported():
+    """wave 표시가 없으면 0 이라 Argo CD 가 대상이 없는 HPA 를 기다리며 첫 배포가 멈춘다."""
+    problems = cr.hpa_wave_problems([deployment("backend", "2"), hpa("backend")])
+    assert any("backend" in p for p in problems)
+
+
+def test_an_hpa_in_the_same_wave_as_its_deployment_is_reported():
+    assert cr.hpa_wave_problems([deployment("backend", "2"), hpa("backend", "2")]) != []
+
+
+def test_an_hpa_after_its_deployment_passes():
+    assert cr.hpa_wave_problems([deployment("backend", "2"), hpa("backend", "3")]) == []
+
+
+def test_an_hpa_whose_target_is_missing_is_reported():
+    assert cr.hpa_wave_problems([hpa("backend", "3")]) != []
+
+
+# --- 참조 무결성 ---------------------------------------------------------------------------------------------------------
+
+def workload(env_from=None, service_account=None, env=None):
+    container = {"name": "c", "image": "x", "envFrom": env_from or [], "env": env or []}
+    spec = {"containers": [container]}
+    if service_account:
+        spec["serviceAccountName"] = service_account
+    return {"kind": "Deployment", "metadata": {"name": "w"}, "spec": {"template": {"spec": spec}}}
+
+
+def config_map(name, data):
+    return {"kind": "ConfigMap", "metadata": {"name": name}, "data": data}
+
+
+def test_a_missing_config_map_is_reported():
+    objs = [workload(env_from=[{"configMapRef": {"name": "nope"}}])]
+    assert any("nope" in p for p in cr.reference_problems(objs))
+
+
+def test_a_missing_service_account_is_reported():
+    assert any("ServiceAccount" in p for p in cr.reference_problems([workload(service_account="ghost")]))
+
+
+def test_a_secret_that_no_external_secret_creates_is_reported():
+    objs = [workload(env_from=[{"secretRef": {"name": "backend-secrets"}}])]
+    assert any("backend-secrets" in p for p in cr.reference_problems(objs))
+
+
+def test_a_missing_config_map_key_is_reported():
+    ref = {"name": "E", "valueFrom": {"configMapKeyRef": {"name": "cfg", "key": "MODELS_BUCKET"}}}
+    objs = [config_map("cfg", {"OTHER": "1"}), workload(env=[ref])]
+    assert any("MODELS_BUCKET" in p for p in cr.reference_problems(objs))
+
+
+def test_complete_references_pass():
+    ref = {"name": "E", "valueFrom": {"configMapKeyRef": {"name": "cfg", "key": "K"}}}
+    objs = [config_map("cfg", {"K": "1"}), workload(env_from=[{"configMapRef": {"name": "cfg"}}], env=[ref])]
+    assert cr.reference_problems(objs) == []
+
+
+# --- 자리표시자 ---------------------------------------------------------------------------------------------------------
+
+def test_a_leftover_placeholder_value_is_reported():
+    text = "metadata:\n  annotations:\n    alb.ingress.kubernetes.io/load-balancer-name: ALB_NAME\n"
+    assert "ALB_NAME" in cr.leftover_placeholders(text)
+
+
+def test_a_placeholder_inside_an_attribute_string_is_reported():
+    text = "    a: idle_timeout.timeout_seconds=120,access_logs.s3.prefix=alb,access_logs.s3.bucket=ALB_LOGS_BUCKET\n"
+    assert "ALB_LOGS_BUCKET" in cr.leftover_placeholders(text)
+
+
+def test_a_config_map_key_name_is_not_a_leftover_placeholder():
+    """ConfigMap 의 키 이름(ALB_NAME: pg-dev)은 자리표시자가 아니다."""
+    assert cr.leftover_placeholders("data:\n  ALB_NAME: pg-dev\n  APP_HOST: dev.pg.example.com\n") == []
+
+
+def test_a_hash_suffix_is_removed_from_generated_names():
+    assert cr.base_name("backend-config-6hdkc4c648") == "backend-config"
+    assert cr.base_name("queue-config") == "queue-config"
+
+
+# --- 비밀 스캔 ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line", [
+    "key = " + "AKIA" + "ABCDEFGHIJKLMNOP",
+    "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "url: https://hooks." + "slack.com/services/T000/B000/abcdefgh12345678",
+    "token: " + "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghij",
+    "pass" + "word: Sup3rS3cretValue99",
+    "export GITHUB_TOKEN=" + "ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789",
+])
+def test_secret_scan_catches_credential_shaped_values(line):
+    assert cr.secret_findings(line + "\n", "x.yaml") != []
+
+
+@pytest.mark.parametrize("line", [
+    "      - secretKey: SECRET_KEY",
+    "        key: SECRET_NAME_APP",
+    "  secretRef:",
+    "  SEED_DEVICE_KEY_SECRET: ${value}",
+    "password: <입력>",
+    "token: null",
+    "# 비밀번호는 Secrets Manager 에만 있다",
+])
+def test_secret_scan_allows_names_and_placeholders(line):
+    assert cr.secret_findings(line + "\n", "x.yaml") == []
+
+
+def test_a_secret_in_a_comment_is_still_caught_for_keys_and_webhooks():
+    assert cr.secret_findings("# 예: https://hooks." + "slack.com/services/T000/B000/abcdefgh12345678\n", "x.md") != []
+
+
+# --- export-config-env.py ----------------------------------------------------------------------------------------------
+
+SHARED = {"ecr_repository_urls": {"backend": "1.dkr.ecr.r.amazonaws.com/pg/backend", "frontend": "1.dkr.ecr.r.amazonaws.com/pg/frontend",
+                                  "worker": "1.dkr.ecr.r.amazonaws.com/pg/worker"}}
+NETWORK = {"alb_security_group_id": "sg-0123456789abcdef0"}
+DATA = {"db_host": "pg-dev.x.r.rds.amazonaws.com", "db_port": 5432, "db_name": "parking_guardian",
+        "photos_bucket_name": "pg-dev-photos-123456789012", "models_bucket_name": "pg-dev-models-123456789012",
+        "app_fqdn": "dev.pg.example.com", "acm_certificate_arn": "arn:aws:acm:r:123456789012:certificate/abc",
+        "secret_names": {"app": "pg-dev/app", "seed": "pg-dev/seed"},
+        "db_master_secret_arn": "arn:aws:secretsmanager:r:123456789012:secret:rds!db-1-abc",
+        "judgement_queue_url": "https://sqs.r.amazonaws.com/123456789012/pg-dev-judgement.fifo",
+        "judgement_dlq_url": "https://sqs.r.amazonaws.com/123456789012/pg-dev-judgement-dlq.fifo",
+        "alb_name": "pg-dev", "alb_logs_bucket_name": "pg-dev-alb-logs-123456789012"}
+
+
+def test_export_reads_the_alb_name_and_log_bucket_from_terraform_outputs():
+    v = ex.build_values(SHARED, NETWORK, DATA, "v1")
+    assert v["ALB_NAME"] == "pg-dev"
+    assert v["ALB_LOGS_BUCKET"] == "pg-dev-alb-logs-123456789012"
+    assert v["CORS_ORIGINS"] == "https://dev.pg.example.com"
+    assert "ECR_INFERENCE" not in v
+
+
+def test_export_tells_which_stack_to_apply_when_an_output_is_missing(capsys):
+    old_state = {k: v for k, v in DATA.items() if k != "alb_name"}
+    with pytest.raises(SystemExit) as exc:
+        ex.build_values(SHARED, NETWORK, old_state, "v1")
+    assert "alb_name" in str(exc.value) and "apply" in str(exc.value)
+
+
+def test_export_keys_match_the_example_file():
+    """config.env.example 의 키 목록과 스크립트가 만드는 키가 같아야 한다(계약)."""
+    example = (SCRIPTS.parent / "apps" / "parking-guardian" / "config.env.example").read_text(encoding="utf-8")
+    example_keys = {l.split("=", 1)[0] for l in example.splitlines() if "=" in l and not l.lstrip().startswith("#")}
+    assert example_keys == set(ex.build_values(SHARED, NETWORK, DATA, "v1"))
+
+
+def test_export_refuses_a_credential_shaped_value():
+    v = ex.build_values(SHARED, NETWORK, DATA, "v1")
+    v["DB_HOST"] = "AKIA" + "ABCDEFGHIJKLMNOP"
+    with pytest.raises(SystemExit):
+        ex.check_values(v)
+
+
+def test_export_refuses_an_empty_value():
+    v = ex.build_values(SHARED, NETWORK, DATA, "v1")
+    v["ACM_CERTIFICATE_ARN"] = ""
+    with pytest.raises(SystemExit):
+        ex.check_values(v)
+
+
+# --- 렌더링 전체(kubectl 필요) ------------------------------------------------------------------------------------------
+
+def test_the_repository_render_passes_every_check():
+    """저장소 그대로 dev, prod 모두 통과해야 한다. kubectl 이 없으면 건너뛴다."""
+    import shutil
+    if not shutil.which("kubectl"):
+        pytest.skip("kubectl 이 없다")
+    result = subprocess.run([sys.executable, str(SCRIPTS / "check-render.py"), "--no-secret-scan"],
+                            capture_output=True, text=True, encoding="utf-8", env={**__import__("os").environ, "PYTHONUTF8": "1"})
+    assert result.returncode == 0, result.stdout[-3000:]
+
+
+# --- Argo CD 앱 -------------------------------------------------------------------------------------------------------
+
+def _repo_copy(tmp_path, monkeypatch):
+    import shutil
+    for d in ("argocd", "platform", "apps"):
+        shutil.copytree(SCRIPTS.parent / d, tmp_path / d)
+    monkeypatch.setattr(cr, "REPO", tmp_path)
+    return tmp_path
+
+
+def test_the_repositorys_argocd_apps_are_consistent_for_both_environments():
+    assert cr.argocd_problems("dev") == []
+    assert cr.argocd_problems("prod") == []
+
+
+def test_an_argocd_app_pointing_to_a_missing_path_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = repo / "argocd" / "envs" / "dev" / "apps" / "platform.yaml"
+    f.write_text(f.read_text(encoding="utf-8").replace("path: platform", "path: platform-typo"), encoding="utf-8")
+    assert any("platform-typo" in p for p in cr.argocd_problems("dev"))
+
+
+def test_the_dev_cluster_app_pointing_to_the_prod_overlay_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = repo / "argocd" / "envs" / "dev" / "apps" / "parking-guardian.yaml"
+    f.write_text(f.read_text(encoding="utf-8").replace("overlays/dev", "overlays/prod"), encoding="utf-8")
+    assert any("overlays/dev" in p for p in cr.argocd_problems("dev"))
+
+
+def test_dropping_the_worker_replicas_ignore_rule_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = repo / "argocd" / "envs" / "dev" / "apps" / "parking-guardian.yaml"
+    f.write_text(f.read_text(encoding="utf-8").replace("/spec/replicas", "/spec/other"), encoding="utf-8")
+    assert any("replicas" in p for p in cr.argocd_problems("dev"))

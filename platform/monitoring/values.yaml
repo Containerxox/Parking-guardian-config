@@ -1,4 +1,4 @@
-# kube-prometheus-stack(prometheus-community) Helm 값. Argo CD Application argocd/apps/monitoring.yaml 이 이 파일을 읽는다.
+# kube-prometheus-stack(prometheus-community) Helm 값. Argo CD Application argocd/envs/<환경>/apps/monitoring.yaml 이 이 파일을 읽는다.
 # 계정 값 없음(공개 가능). 목표: Phase 1 한계 측정용 최소 구성. 외부 노출 없음(Grafana 는 kubectl port-forward).
 #
 # 리소스 원칙(Argo CD 와 같음): CPU 요청을 두지 않는다. 노드 3대(2 vCPU)에서 backend(CPU 1 요청)가 뜰 자리를 지키기 위해서다.
@@ -14,8 +14,11 @@ fullnameOverride: monitoring # 리소스 이름을 짧게: monitoring-grafana, m
 #   이 파일(Git)에는 URL 이 없다. Secret 이 없으면 Alertmanager Pod 가 ContainerCreating 에서 기다린다(Grafana 와 같은 패턴) -> 배포 순서: docs/observability-stage1.md.
 # 자원: 메모리 요청·상한 + 아주 작은 CPU 요청(alertmanager 10m, config-reloader 5m. 아래 이유 참고). 저장 볼륨 없음(침묵 설정은 재시작에 사라져도 된다).
 # 라우팅(운영 정의): critical = 1시간마다 다시 알림, warning = 4시간마다, test=true(통제된 시험 알림) = 10초 안에 보냄. 같은 alertname 의 critical 이 warning 을 억제한다.
+# Stage 5 동안은 끈다: Slack Webhook 비밀(Secrets Manager <접두어>/slack)에 값이 아직 없다. Alertmanager 는 그 Secret 을
+# 마운트해야 시작하므로 켜 두면 Pod 가 ContainerCreating 에서 멈춘다. Stage 7 에서 Webhook 을 넣고 true 로 되돌린다.
+# (끄면 Prometheus 는 알림 규칙을 평가만 하고 보낼 곳이 없다. 경보가 전달되지 않는다.)
 alertmanager:
-  enabled: true
+  enabled: false
   alertmanagerSpec:
     replicas: 1
     retention: 120h

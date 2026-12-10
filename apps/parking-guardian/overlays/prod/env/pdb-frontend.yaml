@@ -1,0 +1,14 @@
+# frontend PDB(prod 전용). Pod 2개 중 자발적 중단(노드 드레인·업그레이드) 때 최소 1개는 유지한다.
+# dev 에는 없다: Pod 1개에 minAvailable 1 이면 드레인이 영원히 막힌다.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: frontend
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/name: frontend
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend

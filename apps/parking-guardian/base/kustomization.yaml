@@ -1,0 +1,78 @@
+# Parking Guardian 공통 매니페스트(Base). 환경(dev, prod)에 상관없는 구조와 고정값만 둔다.
+# 직접 배포하지 않는다. overlays/dev, overlays/prod 가 이 폴더를 가져가 환경별 값을 얹는다.
+#
+# 값의 출처 4가지:
+#   1) 이 폴더의 매니페스트          공개. 구조·고정값
+#   2) overlays/<환경>/env/config.env    Terraform 출력값(식별자만). overlay 가 ConfigMap backend-config 에 병합한다
+#   3) overlays/<환경>/env/ 의 patches   환경별로 다른 수치(replicas, HPA 범위, 리소스, PDB, AZ 분산 강도)
+#   4) overlays/<환경>/env/ 의 images:   앱 리포 커밋 짧은 해시. 앱 리포의 CI 가 dev overlay(env/)의 이 줄을 갱신한다
+# 계정 ID·도메인·ARN 은 2) 에만 있고 이 폴더에는 없다. 그 값이 필요한 자리(이미지 주소, Ingress host, ACM ARN, 비밀 이름,
+# ALB 이름, 큐 URL)는 자리표시자로 두고, components/inject-config 의 replacements 가 ConfigMap 의 값으로 바꿔 넣는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: parking-guardian
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: parking-guardian
+    includeSelectors: false # Selector 에는 넣지 않는다(바꾸면 Deployment 재생성이 필요해지므로)
+
+resources:
+  - namespace.yaml
+  - serviceaccount-backend.yaml
+  - serviceaccount-worker.yaml # Pod Identity 역할 <prefix>-worker (infra cluster 모듈 iam.tf)
+  - serviceaccount-relay.yaml  # Pod Identity 역할 <prefix>-relay
+  - externalsecret.yaml
+  - externalsecret-pipeline.yaml # Worker·Relay 전용. DB 계정 2개만 (JWT·시드 비밀 없음)
+  - backend-migrate-job.yaml # sync-wave 1: 배포 전 DB 마이그레이션
+  - backend-deployment.yaml  # sync-wave 2
+  - backend-service.yaml
+  - backend-hpa.yaml         # sync-wave 3. Pod 수 범위는 overlay 가 정한다
+  - backend-podmonitor.yaml  # Prometheus 스크레이프(CRD 는 monitoring 앱이 설치)
+  - worker-deployment.yaml   # sync-wave 4. 판별 Worker (flask judge-worker, 모델을 프로세스 안에서 실행). Service 없음
+  - worker-podmonitor.yaml
+  - worker-scaledobject.yaml # sync-wave 5. KEDA(SQS 대기 수). CRD 는 keda 앱이 설치
+  - relay-deployment.yaml    # sync-wave 4. 아웃박스 Relay (flask outbox-relay). Service 없음
+  - relay-podmonitor.yaml
+  - frontend-deployment.yaml
+  - frontend-service.yaml
+  - ingress.yaml
+  # PDB 는 base 에 없다. Pod 가 1개인 dev 에서 PDB(minAvailable: 1)는 노드 드레인(업그레이드·축소)을 영원히 막는다.
+  # Pod 가 2개 이상인 prod overlay 가 pdb-*.yaml 을 추가한다.
+
+# ConfigMap backend-config 의 "고정값"(공개). 환경값(DB 호스트, 버킷, 큐 URL 등)은 overlay 의 config.env 가 병합(merge)한다.
+# 이름 뒤에 내용 해시가 붙는다(backend-config-abc123). 값이 바뀌면 이름이 바뀌고, 참조하는 Deployment 가 롤링 재시작된다.
+#
+# INFERENCE_BACKEND 를 여기에 두지 않는 이유(2026-12 변경):
+#   backend(api) 이미지는 AI 패키지가 없고 이미지 ENV 가 INFERENCE_BACKEND=none 이다. 예전 Phase 1 의 http(AI 서비스 호출)는
+#   앱에서 제거되어 알 수 없는 값이면 시작 때 ValueError 가 난다. 그래서 backend-config 에 이 키를 넣으면 안 된다
+#   (envFrom 이 이미지 ENV 를 덮는다). Worker 만 worker-config 로 yolo 를 명시한다.
+configMapGenerator:
+  - name: backend-config
+    literals:
+      - STORAGE_BACKEND=s3        # 사진은 S3 (adapters/storage.py)
+      - GUNICORN_THREADS=8        # API 스레드 (Dockerfile CMD 가 읽는다)
+      - COOKIE_SECURE=true        # HTTPS 만(ALB 가 종단). 쿠키가 평문으로 나가지 않는다
+      - DB_SSLMODE=require        # RDS 파라미터 그룹 rds.force_ssl=1 과 짝
+      - MIGRATE_ON_START=0        # backend 컨테이너는 마이그레이션을 건너뛴다. Pod 가 여러 개여도 동시에 upgrade 하지 않도록
+      - MAX_UPLOAD_MB=15
+      - EMAIL_BACKEND=console     # SES 는 이번 재설계 범위 밖
+      # SEED_DEMO_DATA 는 환경마다 다르다(dev=1, prod=0). overlay 가 넣는다.
+
+  # 큐 설정. backend(API)·worker·relay 가 쓴다. SQS_QUEUE_URL / SQS_DLQ_URL 은 Terraform 출력값이라 config.env 에 있다.
+  - name: queue-config
+    literals:
+      - QUEUE_BACKEND=sqs # none 이면 접수 API(POST /device/detection-jobs)가 404
+
+  # worker 전용 설정. 모델 경로(/models/default.pt, last.pt)와 YOLOV5_DIR 은 worker 이미지의 ENV 에 있다.
+  # (envFrom 에서 worker-config 가 backend-config 뒤에 오므로 같은 키가 겹치면 이쪽이 이긴다)
+  - name: worker-config
+    literals:
+      - INFERENCE_BACKEND=yolo       # 프로세스 안에서 PyTorch 로 모델을 돌린다. Stage 3(ONNX 비교) 결과에 따라 onnx 로 바꿀 수 있다
+      - TORCH_NUM_THREADS=1          # 시작값. 부하 측정으로 정한다
+
+  # frontend nginx 설정. 파일 그대로 ConfigMap 의 키 nginx.conf 가 된다. 이것도 해시가 붙어 바뀌면 frontend 가 롤링 재시작된다.
+  - name: frontend-nginx
+    files:
+      - nginx.conf

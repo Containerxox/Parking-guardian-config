@@ -1,0 +1,84 @@
+# prod 환경 overlay. dev 와 같은 base·같은 규칙이고 수치만 다르다.
+# 렌더링: kubectl kustomize apps/parking-guardian/overlays/prod   (최상위 폴더. env/config.env 가 있어야 한다)
+#
+# 주의: prod 인프라(Terraform envs/prod)는 비용 때문에 아직 apply 하지 않았다. 그래서 overlays/prod/env/config.env 는 아직 없다.
+#   prod 를 apply 한 뒤 scripts/export-config-env.py --env prod 로 만들어 커밋한다.
+#   그 전에는 scripts/check-render.py 가 config.env.example 을 임시로 써서 렌더링만 검증한다.
+#   이 overlay 의 수치는 측정으로 정한 값이 아니라 설계상의 시작값이다(Stage 8 에서 부하 측정으로 조정).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../base
+  - pdb-backend.yaml
+  - pdb-frontend.yaml
+
+configMapGenerator:
+  - name: backend-config
+    behavior: merge
+    envs:
+      - config.env
+    literals:
+      - SEED_DEMO_DATA=0 # prod 에는 데모 데이터를 만들지 않는다
+
+# prod 이미지 태그는 dev 에서 검증된 같은 이미지를 승격(promote)해서 정한다. 방식(태그 vs 다이제스트, 승격 워크플로)은 Stage 6.
+images:
+  - name: parking-guardian/backend
+    newTag: "unset"
+  - name: parking-guardian/frontend
+    newTag: "unset"
+  - name: parking-guardian/worker
+    newTag: "unset"
+
+patches:
+  # backend: 무중단을 위해 항상 2개 이상, 부하 때 4개까지
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: backend
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 4
+  # frontend: 2개
+  - target:
+      kind: Deployment
+      name: frontend
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+  # AZ 분산을 "필수"로(DoNotSchedule). 한 AZ 에 Pod 가 몰려 AZ 장애 때 전부 내려가는 것을 막는다.
+  # 대가: 새 AZ 에 노드가 없으면 Pod 가 Pending 이 된다(노드 확장은 Stage 8 Karpenter 의 몫).
+  # 이것은 Pod 배치일 뿐이다. RDS·NAT 등 다른 구성 요소의 가용성까지 보장하지는 않는다.
+  - target:
+      kind: Deployment
+      name: backend
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/topologySpreadConstraints/0/whenUnsatisfiable
+        value: DoNotSchedule
+  - target:
+      kind: Deployment
+      name: frontend
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/topologySpreadConstraints/0/whenUnsatisfiable
+        value: DoNotSchedule
+  # Worker(KEDA): 최소 1개를 유지해 큐가 비어 있어도 첫 요청이 콜드스타트(노드·모델 로딩)를 겪지 않게 한다.
+  # SQS FIFO 는 MessageGroupId 별로 순서대로 처리하므로 Worker 를 늘려도 한 그룹은 병렬로 처리되지 않는다(Stage 8 에서 검증).
+  - target:
+      kind: ScaledObject
+      name: worker
+    patch: |-
+      - op: replace
+        path: /spec/minReplicaCount
+        value: 1
+      - op: replace
+        path: /spec/maxReplicaCount
+        value: 2
+      - op: replace
+        path: /spec/fallback/replicas
+        value: 1
