@@ -24,11 +24,11 @@ configMapGenerator:
 # 반드시 따옴표로 감싼다: 해시가 숫자만으로 이뤄지면(예: 3993669) YAML 이 정수로 읽어 kustomize build 가 실패한다.
 images:
   - name: parking-guardian/backend
-    newTag: "unset"
+    newTag: "fc0821c"
   - name: parking-guardian/frontend
-    newTag: "unset"
+    newTag: "fc0821c"
   - name: parking-guardian/inference-worker
-    newTag: "unset"
+    newTag: "fc0821c"
 
 # dev 는 base 기본값(backend HPA 1~2, frontend 1, Worker KEDA 0~1, PDB 없음, AZ 분산 "가능하면")을 그대로 쓴다.
 # 한계: Pod 가 1개이므로 노드·AZ 하나가 죽으면 그 서비스는 잠시 중단된다. 비용을 줄이려는 의도된 선택이다.
