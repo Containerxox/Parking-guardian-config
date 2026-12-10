@@ -48,6 +48,8 @@ spec:
 
   template:
     metadata:
+      annotations:
+        r1-rollout-test: "1" # R1 롤링 시험용 임시 주석(시험 후 되돌린다)
       labels:
         app.kubernetes.io/name: inference-worker
     spec:
