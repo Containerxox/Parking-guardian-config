@@ -203,6 +203,49 @@ def test_export_refuses_an_empty_value():
         ex.check_values(v)
 
 
+# --- 파일 신호 Probe (R1) ---------------------------------------------------------------------------------------------
+
+def _probe_container(ready_sec=90, live_sec=180):
+    f = "f=/tmp/pg-health; "
+    return {"env": [{"name": "HEALTH_FILE_DIR", "value": "/tmp/pg-health"}],
+            "startupProbe": {"exec": {"command": ["test", "-f", "/tmp/pg-health/ready"]}},
+            "readinessProbe": {"exec": {"command": ["sh", "-c", f + f"test -f $f/ready && [ $(( $(date +%s) - $(stat -c %Y $f/alive) )) -lt {ready_sec} ]"]}},
+            "livenessProbe": {"exec": {"command": ["sh", "-c", f + f"[ $(( $(date +%s) - $(stat -c %Y $f/alive) )) -lt {live_sec} ]"]}}}
+
+
+def test_a_correct_health_probe_set_passes():
+    assert cr.health_probe_problems(_probe_container(), 90, 180) == []
+
+
+def test_a_missing_health_dir_env_is_reported():
+    c = _probe_container()
+    c["env"] = []
+    assert "HEALTH_FILE_DIR" in cr.health_probe_problems(c, 90, 180)[0]
+
+
+def test_a_tcp_probe_is_reported():
+    c = _probe_container()
+    c["livenessProbe"] = {"tcpSocket": {"port": "metrics"}}
+    assert any("exec Probe" in p for p in cr.health_probe_problems(c, 90, 180))
+
+
+def test_a_readiness_that_ignores_the_heartbeat_is_reported():
+    c = _probe_container()
+    c["readinessProbe"] = {"exec": {"command": ["test", "-f", "/tmp/pg-health/ready"]}}
+    assert any("heartbeat" in p for p in cr.health_probe_problems(c, 90, 180))
+
+
+def test_a_liveness_that_ignores_the_heartbeat_is_reported():
+    c = _probe_container()
+    c["livenessProbe"] = {"exec": {"command": ["test", "-f", "/tmp/pg-health/ready"]}}
+    assert any("alive" in p for p in cr.health_probe_problems(c, 90, 180))
+
+
+def test_readiness_must_be_stricter_than_liveness():
+    assert any("임계" in p for p in cr.health_probe_problems(_probe_container(ready_sec=200, live_sec=180), 90, 180))
+    assert any("임계" in p for p in cr.health_probe_problems(_probe_container(ready_sec=180, live_sec=180), 200, 200))
+
+
 # --- 렌더링 전체(kubectl 필요) ------------------------------------------------------------------------------------------
 
 def test_the_repository_render_passes_every_check():

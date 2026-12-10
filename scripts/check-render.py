@@ -58,6 +58,42 @@ def index(objs: list[dict]) -> dict[tuple[str, str], dict]:
     return {(o["kind"], o["metadata"]["name"]): o for o in objs}
 
 
+def health_probe_problems(container: dict, ready_max: int, live_max: int) -> list[str]:
+    """Worker·Relay 의 파일 신호 Probe 가 설계(R-017)와 같은지: startup 은 ready 파일, readiness 는 ready 파일 AND alive 신선도,
+    liveness 는 alive 신선도만. readiness 임계(초) < liveness 임계 여야 "먼저 NotReady → 계속되면 재시작" 순서가 된다."""
+    problems = []
+    env = {e["name"]: e.get("value") for e in container.get("env", [])}
+    directory = env.get("HEALTH_FILE_DIR")
+    if not directory:
+        return ["HEALTH_FILE_DIR 환경변수가 없다(앱이 파일을 쓰지 않아 Pod 가 Ready 가 되지 못한다)"]
+
+    def cmd(name: str) -> str:
+        probe = container.get(name)
+        if not probe or "exec" not in probe:
+            problems.append(f"{name} 가 exec Probe 가 아니다")
+            return ""
+        return " ".join(probe["exec"]["command"])
+
+    startup, ready, live = cmd("startupProbe"), cmd("readinessProbe"), cmd("livenessProbe")
+    if startup and "ready" not in startup:
+        problems.append("startupProbe 가 ready 파일을 보지 않는다")
+    if ready and not ("/ready" in ready and "/alive" in ready):
+        problems.append("readinessProbe 가 ready 파일과 alive(heartbeat) 를 모두 보지 않는다")
+    if live and "/alive" not in live:
+        problems.append("livenessProbe 가 alive(heartbeat) 를 보지 않는다")
+    if directory not in (startup + ready + live) and not all(x.count("/tmp/pg-health") for x in (startup, ready, live) if x):
+        problems.append(f"Probe 의 경로가 HEALTH_FILE_DIR({directory}) 와 다르다")
+    import re as _re
+    r, l = _re.search(r"-lt (\d+)", ready), _re.search(r"-lt (\d+)", live)
+    if r and l:
+        rs, ls = int(r.group(1)), int(l.group(1))
+        if not (rs <= ready_max and ls <= live_max and rs < ls):
+            problems.append(f"신선도 임계가 설계와 다르다(readiness {rs}s, liveness {ls}s; 상한 {ready_max}/{live_max}, readiness<liveness)")
+    else:
+        problems.append("readiness·liveness 에 신선도 임계(-lt N)가 없다")
+    return problems
+
+
 def containers_of(workload: dict) -> list[dict]:
     spec = workload["spec"]["template"]["spec"]
     return spec.get("initContainers", []) + spec["containers"]
@@ -299,6 +335,9 @@ def check_env(env: str, show: bool) -> None:
         main = [c for c in o["spec"]["template"]["spec"]["containers"]][0]
         image = main["image"]
         check(".dkr.ecr." in image and not image.endswith(":placeholder"), f"{name} 이미지가 ECR 주소이고 placeholder 가 아니다")
+        tag = image.rsplit(":", 1)[-1]
+        if env == "dev":   # prod 는 인프라를 만들지 않아 태그가 unset 인 것이 정상이다(렌더 검증 전용)
+            check(re.fullmatch(r"[0-9a-f]{7,40}", tag) is not None, f"{name} 이미지 태그가 CI 가 갱신한 커밋 해시 형식이다({tag})")
 
     print("[2] Phase 1 잔재")
     check(not any(o["metadata"]["name"] == "inference" for o in objs), "inference 리소스가 없다")
@@ -360,7 +399,11 @@ def check_env(env: str, show: bool) -> None:
         return {k.replace("Probe", "") for k in c if k.endswith("Probe")}
     check(probes("backend") == {"startup", "readiness", "liveness"}, f"backend probe {sorted(probes('backend'))}")
     check({"readiness", "liveness"} <= probes("frontend"), f"frontend probe {sorted(probes('frontend'))}")
-    check({"startup", "liveness"} <= probes("inference-worker") and {"startup", "liveness"} <= probes("relay"), "inference-worker, relay 에 startup·liveness probe")
+    check({"startup", "readiness", "liveness"} <= probes("inference-worker") and {"startup", "readiness", "liveness"} <= probes("relay"), "inference-worker, relay 에 startup·readiness·liveness probe")
+    for name, ready_max, live_max in (("inference-worker", 90, 180), ("relay", 60, 120)):
+        c = idx[("Deployment", name)]["spec"]["template"]["spec"]["containers"][0]
+        found = health_probe_problems(c, ready_max, live_max)
+        check(not found, f"{name} 파일 신호 Probe 가 설계와 같다{' — ' + '; '.join(found) if found else ''}")
     for name in ("backend", "frontend"):
         c = idx[("Deployment", name)]["spec"]["template"]["spec"]["containers"][0]
         check("preStop" in c.get("lifecycle", {}), f"{name} 에 preStop(ALB 타깃 해제를 기다린다)")
