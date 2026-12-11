@@ -1,0 +1,2541 @@
+{
+ "uid": "pg-infrastructure",
+ "title": "03 Infrastructure",
+ "description": "Kubernetes 워크로드, 노드 용량, API Server, 배포(Argo CD)·Secret(ESO), 관측 시스템(Prometheus·Grafana·Loki·Alloy) 자체의 상태. kube-prometheus-stack 기본 대시보드(Compute Resources 등)와 겹치는 상세는 뺐다.",
+ "tags": [
+  "parking-guardian"
+ ],
+ "timezone": "Asia/Seoul",
+ "editable": true,
+ "graphTooltip": 1,
+ "refresh": "30s",
+ "time": {
+  "from": "now-1h",
+  "to": "now"
+ },
+ "schemaVersion": 39,
+ "version": 1,
+ "panels": [
+  {
+   "type": "row",
+   "title": "Kubernetes Workloads",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [],
+   "id": 1
+  },
+  {
+   "type": "timeseries",
+   "title": "Deployment 부족 Pod (목표 - Available)",
+   "description": "0 이면 목표만큼 떠 있다. Worker 는 확장 중에만 일시적으로 양수가 된다. 길게 양수면 Pod 가 못 뜨는 것.",
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (deployment) (kube_deployment_spec_replicas{namespace=\"parking-guardian\"} - on(namespace,deployment) kube_deployment_status_replicas_available{namespace=\"parking-guardian\"})",
+     "legendFormat": "{{deployment}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 2
+  },
+  {
+   "type": "timeseries",
+   "title": "Pod 이상 상태 (클러스터 전체)",
+   "description": "모두 0 이 정상. 완료된 Job Pod(Completed)는 NotReady 로 세지 않는다.",
+   "gridPos": {
+    "x": 8,
+    "y": 1,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "(sum(kube_pod_status_phase{phase=\"Pending\"})) or on() (0 * max(up{job=\"kube-state-metrics\"}))",
+     "legendFormat": "Pending",
+     "refId": "A"
+    },
+    {
+     "expr": "(count((kube_pod_status_ready{condition=\"false\"} == 1) and on(namespace,pod) (kube_pod_status_phase{phase=\"Running\"} == 1))) or on() (0 * max(up{job=\"kube-state-metrics\"}))",
+     "legendFormat": "Running 인데 NotReady",
+     "refId": "B"
+    },
+    {
+     "expr": "(sum(kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\"})) or on() (0 * max(up{job=\"kube-state-metrics\"}))",
+     "legendFormat": "CrashLoopBackOff",
+     "refId": "C"
+    },
+    {
+     "expr": "(count((kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"} == 1) and on(namespace,pod,container) (increase(kube_pod_container_status_restarts_total[1h]) > 0))) or on() (0 * max(up{job=\"kube-state-metrics\"}))",
+     "legendFormat": "OOMKilled (최근 1시간 재시작)",
+     "refId": "D"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Pending"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Running 인데 NotReady"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6834"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "CrashLoopBackOff"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "OOMKilled (최근 1시간 재시작)"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#6250d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 3
+  },
+  {
+   "type": "timeseries",
+   "title": "컨테이너 재시작 (최근 1시간 증가분)",
+   "description": "최근 1시간에 재시작한 컨테이너만 보인다. 시리즈가 없으면 재시작이 없는 것이다.",
+   "gridPos": {
+    "x": 16,
+    "y": 1,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) > 0",
+     "legendFormat": "{{namespace}}/{{pod}}/{{container}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 4
+  },
+  {
+   "type": "timeseries",
+   "title": "backend HPA 복제 수",
+   "description": "Backend 는 CPU 기준 HPA 로 확장한다(Worker 는 KEDA 라 02 에서 본다).",
+   "gridPos": {
+    "x": 0,
+    "y": 9,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "kube_horizontalpodautoscaler_status_current_replicas{horizontalpodautoscaler=\"backend\"}",
+     "legendFormat": "현재",
+     "refId": "A"
+    },
+    {
+     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler=\"backend\"}",
+     "legendFormat": "목표",
+     "refId": "B"
+    },
+    {
+     "expr": "kube_horizontalpodautoscaler_spec_max_replicas{horizontalpodautoscaler=\"backend\"}",
+     "legendFormat": "최대",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "현재"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "목표"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#1baf7a"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "최대"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8b8f98"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 5
+  },
+  {
+   "type": "timeseries",
+   "title": "앱 사용률: CPU / Request, 메모리 / Limit (Worker 제외)",
+   "description": "CPU 는 Request 대비(스로틀링 아님), 메모리는 Limit 대비(100% 가 OOM 경계). Worker 는 02 Worker Resources. 파드별 상세 CPU·메모리는 기본 대시보드 'Kubernetes / Compute Resources / Pod'.",
+   "gridPos": {
+    "x": 8,
+    "y": 9,
+    "w": 16,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "pg:container_cpu_request_utilization:rate5m{container=~\"backend|relay|frontend\"}",
+     "legendFormat": "CPU/Request {{pod}}/{{container}}",
+     "refId": "A"
+    },
+    {
+     "expr": "pg:container_memory_working_set_over_limit:ratio{container=~\"backend|relay|frontend\"}",
+     "legendFormat": "메모리/Limit {{pod}}/{{container}}",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "CPU/Request {{pod}}/{{container}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "메모리/Limit {{pod}}/{{container}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 6
+  },
+  {
+   "type": "row",
+   "title": "Node & Capacity",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 17,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [],
+   "id": 7
+  },
+  {
+   "type": "timeseries",
+   "title": "노드 수 (풀 / AZ)",
+   "description": "system(관리형 노드), general, inference(Karpenter) 풀의 노드 수와 AZ 분포.",
+   "gridPos": {
+    "x": 0,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "pg:node_count:count_by_pool_zone",
+     "legendFormat": "{{pool}} / {{zone}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 8
+  },
+  {
+   "type": "timeseries",
+   "title": "풀별 요청 대비 용량 (Pod Request / allocatable)",
+   "description": "Pod Request 합 / 노드 allocatable. 높으면 더 이상 Pod 를 못 놓는다(스케줄링 여유). 실제 사용률이 아니다.",
+   "gridPos": {
+    "x": 8,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "pg:pod_cpu_requests_cores:sum_by_pool / pg:node_cpu_allocatable_cores:sum_by_pool",
+     "legendFormat": "CPU {{pool}}",
+     "refId": "A"
+    },
+    {
+     "expr": "pg:pod_memory_requests_bytes:sum_by_pool / pg:node_memory_allocatable_bytes:sum_by_pool",
+     "legendFormat": "메모리 {{pool}}",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 0.9
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "CPU {{pool}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "메모리 {{pool}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#6250d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 9
+  },
+  {
+   "type": "timeseries",
+   "title": "노드 CPU·메모리 실사용률",
+   "description": "node-exporter 기준 실제 사용률(Request 와 다름).",
+   "gridPos": {
+    "x": 16,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[2m]))",
+     "legendFormat": "CPU {{instance}}",
+     "refId": "A"
+    },
+    {
+     "expr": "1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+     "legendFormat": "메모리 {{instance}}",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "CPU {{instance}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "메모리 {{instance}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#6250d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 10
+  },
+  {
+   "type": "timeseries",
+   "title": "노드 CPU steal (버스트 제한 신호)",
+   "description": "m7i-flex 같은 버스트형 인스턴스에서 CPU 가 제한되면 오른다. 성능 측정(R6)에서 결과가 흔들리는 원인 확인용.",
+   "gridPos": {
+    "x": 0,
+    "y": 26,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "avg by (instance) (rate(node_cpu_seconds_total{mode=\"steal\"}[2m]))",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "{{instance}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 11
+  },
+  {
+   "type": "timeseries",
+   "title": "노드 루트 디스크 사용률",
+   "description": "이미지·로그가 쌓이는 루트 볼륨. 80% 를 넘으면 kubelet 이 이미지를 지우기 시작한다.",
+   "gridPos": {
+    "x": 8,
+    "y": 26,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "1 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"})",
+     "legendFormat": "{{instance}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 0.8
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 12
+  },
+  {
+   "type": "timeseries",
+   "title": "vCPU 클러스터 추정 (점선 = 계정 쿼터 16)",
+   "description": "등록된 노드의 vCPU 합(추정). AWS 가 센 실제 리전 쿼터 사용량(AWS/Usage)은 수집하지 않는다: 기동·종료 중 인스턴스와 EKS 밖 인스턴스를 모른다.",
+   "gridPos": {
+    "x": 16,
+    "y": 26,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "pg:cluster_vcpu_estimate:sum",
+     "legendFormat": "클러스터 추정 vCPU",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 16
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "클러스터 추정 vCPU"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 13
+  },
+  {
+   "type": "timeseries",
+   "title": "AZ별 Pod 분포 (앱별)",
+   "description": "앱별 Pod 가 AZ 에 어떻게 퍼져 있는지. 여러 AZ 에 퍼져도 전체 시스템의 고가용성을 보장하지는 않는다(DB·NAT 등은 별도).",
+   "gridPos": {
+    "x": 0,
+    "y": 34,
+    "w": 24,
+    "h": 7
+   },
+   "targets": [
+    {
+     "expr": "pg:pods_running:count_by_app_zone",
+     "legendFormat": "{{app}} / {{zone}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 14
+  },
+  {
+   "type": "row",
+   "title": "API Server",
+   "collapsed": true,
+   "gridPos": {
+    "x": 0,
+    "y": 41,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [
+    {
+     "type": "timeseries",
+     "title": "API Server 요청률 (코드별)",
+     "description": "",
+     "gridPos": {
+      "x": 0,
+      "y": 42,
+      "w": 6,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "sum by (code) (rate(apiserver_request_total[5m]))",
+       "legendFormat": "{{code}}",
+       "refId": "A"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "reqps",
+       "color": {
+        "mode": "palette-classic-by-name",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 2
+      },
+      "overrides": []
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "mean",
+        "max"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 16
+    },
+    {
+     "type": "timeseries",
+     "title": "API Server 실패율 (5xx)",
+     "description": "",
+     "gridPos": {
+      "x": 6,
+      "y": 42,
+      "w": 6,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "sum(rate(apiserver_request_total{code=~\"5..\"}[5m])) / sum(rate(apiserver_request_total[5m]))",
+       "legendFormat": "5xx 비율",
+       "refId": "A"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "percentunit",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 3
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "5xx 비율"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#d03b3b"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "max",
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 17
+    },
+    {
+     "type": "timeseries",
+     "title": "API Server 처리 시간 p99 (SLI vs 전체)",
+     "description": "SLI 는 요청 자체의 처리 시간, 전체는 어드미션 웹훅 등 대기까지 포함. 둘의 차이가 크면 웹훅이 느린 것.",
+     "gridPos": {
+      "x": 12,
+      "y": 42,
+      "w": 6,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(apiserver_request_sli_duration_seconds_bucket{verb!~\"WATCH|CONNECT\"}[5m])))",
+       "legendFormat": "SLI p99 (웹훅·대기 제외)",
+       "refId": "A"
+      },
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(apiserver_request_duration_seconds_bucket{verb!~\"WATCH|CONNECT\"}[5m])))",
+       "legendFormat": "전체 p99 (웹훅·대기 포함)",
+       "refId": "B"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "s",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 3
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "SLI p99 (웹훅·대기 제외)"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#2a78d6"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "전체 p99 (웹훅·대기 포함)"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#eb6834"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "mean",
+        "max"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 18
+    },
+    {
+     "type": "timeseries",
+     "title": "etcd 요청 지연 p99",
+     "description": "API Server 지연의 원인이 저장소(etcd)인지 구분한다.",
+     "gridPos": {
+      "x": 18,
+      "y": 42,
+      "w": 6,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le, operation) (rate(etcd_request_duration_seconds_bucket[5m])))",
+       "legendFormat": "{{operation}}",
+       "refId": "A"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "s",
+       "color": {
+        "mode": "palette-classic-by-name",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 3
+      },
+      "overrides": []
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "mean",
+        "max"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 19
+    }
+   ],
+   "id": 15
+  },
+  {
+   "type": "row",
+   "title": "Argo CD & External Secrets",
+   "collapsed": true,
+   "gridPos": {
+    "x": 0,
+    "y": 42,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [
+    {
+     "type": "stat",
+     "title": "배포·Secret 상태 (0 = 정상)",
+     "description": "모두 0 이어야 한다. OutOfSync/Healthy 아님 = Git 과 클러스터가 다르거나 앱이 비정상, 끊김 = Argo 가 클러스터에 못 붙음, ExternalSecret/SecretStore = AWS Secrets Manager 동기화 문제.",
+     "gridPos": {
+      "x": 0,
+      "y": 43,
+      "w": 12,
+      "h": 5
+     },
+     "targets": [
+      {
+       "expr": "(count(argocd_app_info{job=~\"argocd-.*\",sync_status!=\"Synced\"})) or on() (0 * max(up{job=\"argocd-application-controller\"}))",
+       "legendFormat": "OutOfSync 앱",
+       "refId": "A"
+      },
+      {
+       "expr": "(count(argocd_app_info{job=~\"argocd-.*\",health_status!=\"Healthy\"})) or on() (0 * max(up{job=\"argocd-application-controller\"}))",
+       "legendFormat": "Healthy 아닌 앱",
+       "refId": "B"
+      },
+      {
+       "expr": "1 - min(argocd_cluster_connection_status{job=~\"argocd-.*\"})",
+       "legendFormat": "Argo→클러스터 끊김",
+       "refId": "C"
+      },
+      {
+       "expr": "(sum(externalsecret_status_condition{condition=\"Ready\",status=\"False\"})) or on() (0 * max(up{job=\"external-secrets\"}))",
+       "legendFormat": "Ready 아닌 ExternalSecret",
+       "refId": "D"
+      },
+      {
+       "expr": "1 - min(clustersecretstore_status_condition{condition=\"Ready\",status=\"True\"})",
+       "legendFormat": "SecretStore Not Ready",
+       "refId": "E"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "short",
+       "color": {
+        "mode": "thresholds"
+       },
+       "min": 0,
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "green",
+          "value": null
+         },
+         {
+          "color": "red",
+          "value": 1
+         }
+        ]
+       },
+       "noValue": "No data"
+      },
+      "overrides": []
+     },
+     "options": {
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
+      },
+      "graphMode": "none",
+      "colorMode": "background",
+      "textMode": "value_and_name",
+      "justifyMode": "center"
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 21
+    },
+    {
+     "type": "timeseries",
+     "title": "Argo CD 동기화 결과 (10분 증가분)",
+     "description": "Succeeded 외 Failed·Error 가 보이면 배포 실패.",
+     "gridPos": {
+      "x": 12,
+      "y": 43,
+      "w": 12,
+      "h": 5
+     },
+     "targets": [
+      {
+       "expr": "sum by (phase)(increase(argocd_app_sync_total{job=~\"argocd-.*\"}[10m]))",
+       "legendFormat": "{{phase}}",
+       "refId": "A"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "short",
+       "color": {
+        "mode": "palette-classic-by-name",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": []
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "max",
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 22
+    },
+    {
+     "type": "timeseries",
+     "title": "External Secrets 오류 (10분 증가분)",
+     "description": "0 이 정상. 수집 대상(external-secrets)이 내려가 있으면 0 이 아니라 No data.",
+     "gridPos": {
+      "x": 0,
+      "y": 48,
+      "w": 12,
+      "h": 5
+     },
+     "targets": [
+      {
+       "expr": "(sum(increase(controller_runtime_reconcile_errors_total{job=\"external-secrets\"}[10m]))) or on() (0 * max(up{job=\"external-secrets\"}))",
+       "legendFormat": "조정 오류",
+       "refId": "A"
+      },
+      {
+       "expr": "(sum(increase(externalsecret_provider_api_calls_count{status!=\"success\"}[10m]))) or on() (0 * max(up{job=\"external-secrets\"}))",
+       "legendFormat": "Secrets Manager 호출 실패",
+       "refId": "B"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "short",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "조정 오류"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#d03b3b"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "Secrets Manager 호출 실패"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#eda100"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "max",
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 23
+    },
+    {
+     "type": "timeseries",
+     "title": "Argo CD 앱 조정 시간 p95 / p99",
+     "description": "Git 과 클러스터를 맞추는 한 번의 조정 시간. 길어지면 배포 반영이 늦어진다.",
+     "gridPos": {
+      "x": 12,
+      "y": 48,
+      "w": 12,
+      "h": 5
+     },
+     "targets": [
+      {
+       "expr": "histogram_quantile(0.95, sum by (le)(rate(argocd_app_reconcile_bucket{job=~\"argocd-.*\"}[5m])))",
+       "legendFormat": "p95",
+       "refId": "A"
+      },
+      {
+       "expr": "histogram_quantile(0.99, sum by (le)(rate(argocd_app_reconcile_bucket{job=~\"argocd-.*\"}[5m])))",
+       "legendFormat": "p99",
+       "refId": "B"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "s",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 2
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "p95"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#2a78d6"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "p99"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#104281"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "mean",
+        "max"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 24
+    }
+   ],
+   "id": 20
+  },
+  {
+   "type": "row",
+   "title": "Monitoring Health",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 43,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [],
+   "id": 25
+  },
+  {
+   "type": "timeseries",
+   "title": "수집 대상 상태 (DOWN / UP)",
+   "description": "Prometheus 가 지표를 못 읽는 대상. Worker 는 0개일 때 대상이 없는 것이라 DOWN 이 아니다.",
+   "gridPos": {
+    "x": 0,
+    "y": 44,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "count(up == 0) or on() (0 * max(up))",
+     "legendFormat": "DOWN 대상",
+     "refId": "A"
+    },
+    {
+     "expr": "count(up == 1)",
+     "legendFormat": "UP 대상",
+     "refId": "B"
+    },
+    {
+     "expr": "count by (job) (up == 0)",
+     "legendFormat": "DOWN {{job}}",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "DOWN 대상"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "UP 대상"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#0ca30c"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "DOWN {{job}}"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 26
+  },
+  {
+   "type": "timeseries",
+   "title": "Prometheus 활성 시계열 / 수집 샘플",
+   "description": "활성 시계열은 메모리 사용과 비례. 갑자기 늘면 새 지표나 라벨 폭발을 의심.",
+   "gridPos": {
+    "x": 8,
+    "y": 44,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "max(prometheus_tsdb_head_series)",
+     "legendFormat": "활성 시계열",
+     "refId": "A"
+    },
+    {
+     "expr": "rate(prometheus_tsdb_head_samples_appended_total[5m])",
+     "legendFormat": "샘플/초",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "활성 시계열"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "샘플/초"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#1baf7a"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 27
+  },
+  {
+   "type": "timeseries",
+   "title": "저장 볼륨 사용률 (PVC)",
+   "description": "Prometheus·Loki 볼륨. Loki WAL 이 90% 를 넘으면 새 쓰기를 거부한다.",
+   "gridPos": {
+    "x": 16,
+    "y": 44,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "kubelet_volume_stats_used_bytes{namespace=\"monitoring\"} / kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\"}",
+     "legendFormat": "{{persistentvolumeclaim}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 1,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 0.8
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 28
+  },
+  {
+   "type": "timeseries",
+   "title": "모니터링 컴포넌트 메모리 / Limit",
+   "description": "Prometheus·Grafana·Loki·Alloy 의 메모리 working set / Limit. 100% 에 가까우면 OOMKilled 위험.",
+   "gridPos": {
+    "x": 0,
+    "y": 52,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "container_memory_working_set_bytes{namespace=\"monitoring\",container=~\"prometheus|grafana|loki|alloy\"} / on(namespace,pod,container) kube_pod_container_resource_limits{resource=\"memory\",namespace=\"monitoring\"}",
+     "legendFormat": "{{container}} {{pod}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 0.8
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 29
+  },
+  {
+   "type": "timeseries",
+   "title": "Prometheus 규칙·저장소 오류 (1시간 증가분)",
+   "description": "모두 0 이어야 한다. Recording Rule 평가 실패는 대시보드의 pg:* 패널이 비는 원인.",
+   "gridPos": {
+    "x": 8,
+    "y": 52,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum(increase(prometheus_rule_evaluation_failures_total[1h]))",
+     "legendFormat": "규칙 평가 실패",
+     "refId": "A"
+    },
+    {
+     "expr": "sum(increase(prometheus_tsdb_compactions_failed_total[1h]))",
+     "legendFormat": "압축 실패",
+     "refId": "B"
+    },
+    {
+     "expr": "sum(increase(prometheus_tsdb_wal_corruptions_total[1h]))",
+     "legendFormat": "WAL 손상",
+     "refId": "C"
+    },
+    {
+     "expr": "sum(increase(prometheus_target_scrapes_exceeded_sample_limit_total[1h]))",
+     "legendFormat": "샘플 한도 초과",
+     "refId": "D"
+    },
+    {
+     "expr": "1 - prometheus_config_last_reload_successful",
+     "legendFormat": "설정 재적재 실패(1)",
+     "refId": "E"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "규칙 평가 실패"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "압축 실패"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6834"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "WAL 손상"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#6250d6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "샘플 한도 초과"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "설정 재적재 실패(1)"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8b8f98"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 30
+  },
+  {
+   "type": "timeseries",
+   "title": "로그 수집 (Alloy, 줄/s)",
+   "description": "버려짐이 0 보다 크면 로그가 유실되고 있다(재시도는 무제한이라 평소 0). Loki 장애 중에는 재시도가 오른다.",
+   "gridPos": {
+    "x": 16,
+    "y": 52,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum(rate(loki_write_sent_entries_total[5m]))",
+     "legendFormat": "전송",
+     "refId": "A"
+    },
+    {
+     "expr": "sum(rate(loki_write_dropped_entries_total[5m]))",
+     "legendFormat": "버려짐",
+     "refId": "B"
+    },
+    {
+     "expr": "sum(rate(loki_write_batch_retries_total[5m]))",
+     "legendFormat": "재시도 배치",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "전송"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#0ca30c"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "버려짐"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "재시도 배치"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 31
+  },
+  {
+   "type": "timeseries",
+   "title": "Loki 오류 (10분 증가분)",
+   "description": "S3 쓰기 실패(flush)나 서버 오류. 0 이 정상, Loki 가 내려가 있으면 No data. 로그량·보존은 04 Logs 에서.",
+   "gridPos": {
+    "x": 0,
+    "y": 60,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "(sum(increase(loki_ingester_chunks_flush_failures_total[10m]))) or on() (0 * max(up{job=\"monitoring/loki\"}))",
+     "legendFormat": "청크 flush 실패",
+     "refId": "A"
+    },
+    {
+     "expr": "(sum(increase(loki_request_duration_seconds_count{status_code=~\"5..\"}[10m]))) or on() (0 * max(up{job=\"monitoring/loki\"}))",
+     "legendFormat": "5xx 응답",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "청크 flush 실패"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "5xx 응답"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 32
+  }
+ ],
+ "templating": {
+  "list": []
+ },
+ "annotations": {
+  "list": []
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "title": "Parking Guardian",
+   "tags": [
+    "parking-guardian"
+   ],
+   "asDropdown": false,
+   "includeVars": false,
+   "keepTime": true,
+   "icon": "external link"
+  }
+ ]
+}

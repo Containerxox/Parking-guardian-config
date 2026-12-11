@@ -20,51 +20,20 @@ generatorOptions:
   labels:
     grafana_dashboard: "1"
   annotations:
-    grafana_folder: Parking Guardian (Phase 2)
+    grafana_folder: Parking Guardian
 
 # dashboards/*.json 은 build_dashboards.py 가 만든다. JSON 을 직접 고치지 말고 스크립트를 고친 뒤 다시 실행해 커밋한다.
+# 대시보드 4개(2026-12-11 재구성, 이전 11개): 폴더 하나, 태그 parking-guardian 하나.
 configMapGenerator:
-  # Phase 2 (2026-11-06 관측성 1단계): 이미 수집 중인 지표만 쓴다. 폴더 'Parking Guardian (Phase 2)' (generatorOptions 기본값)
-  - name: dashboard-overview-phase2
+  - name: dashboard-overview # 01 Overview
     files:
-      - dashboards/overview-phase2.json
-  - name: dashboard-infrastructure-phase2
+      - dashboards/overview.json
+  - name: dashboard-inference-autoscaling # 02 Inference & Autoscaling (relay·worker·KEDA·Karpenter 지표, pg:* Recording Rule)
     files:
-      - dashboards/infrastructure-phase2.json
-  - name: dashboard-pipeline-phase2 # 관측성 2단계: relay /metrics 필요(PodMonitor relay)
+      - dashboards/inference-autoscaling.json
+  - name: dashboard-infrastructure # 03 Infrastructure (Argo CD·ESO PodMonitor, Loki·Alloy 지표 포함)
     files:
-      - dashboards/pipeline-phase2.json
-  - name: dashboard-ai-inference-phase2 # 관측성 3단계: inference-worker /metrics 필요(PodMonitor inference-worker)
+      - dashboards/infrastructure.json
+  - name: dashboard-logs # 04 Logs (Loki 테넌트 pg 데이터소스, Alloy 수집)
     files:
-      - dashboards/ai-inference-phase2.json
-  - name: dashboard-autoscaling-pipeline # R3: KEDA·Karpenter 지표(ServiceMonitor)와 Recording Rule 필요
-    files:
-      - dashboards/autoscaling-pipeline.json
-  - name: dashboard-capacity-limits # R3: Recording Rule(pg:*)·kube_node_labels 허용 목록 필요
-    files:
-      - dashboards/capacity-limits.json
-  - name: dashboard-gitops-secrets # R3-6: Argo CD·ESO 지표(PodMonitor argocd·external-secrets) 필요
-    files:
-      - dashboards/gitops-secrets.json
-  - name: dashboard-logs-tracing # R4: Loki(테넌트 pg) 데이터소스와 Alloy 수집이 필요. 로그 + 일부 Prometheus 지표
-    files:
-      - dashboards/logs-tracing.json
-  # Phase 1 대시보드는 삭제하지 않고 보존한다(동기 /device/detections·추론 락 등 Phase 1 지표 기준). 폴더만 'Phase 1 참고' 로 구분한다.
-  - name: dashboard-phase-comparison
-    files:
-      - dashboards/phase-comparison.json
-    options:
-      annotations:
-        grafana_folder: Parking Guardian (Phase 1 참고)
-  - name: dashboard-resources
-    files:
-      - dashboards/resources.json
-    options:
-      annotations:
-        grafana_folder: Parking Guardian (Phase 1 참고)
-  - name: dashboard-inference
-    files:
-      - dashboards/inference.json
-    options:
-      annotations:
-        grafana_folder: Parking Guardian (Phase 1 참고)
+      - dashboards/logs.json
