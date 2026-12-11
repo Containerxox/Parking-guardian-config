@@ -1,9 +1,10 @@
-# inference-worker: SQS 에서 판별 작업을 받아 YOLO 로 판정하고 사건 상태에 반영한다 (ADR 0019, 설계 6.8). 명령 `flask judge-worker`.
-# Worker 는 **프로세스 안에서** 두 YOLOv5 모델을 돌리고(INFERENCE_BACKEND=yolo), DB·S3·SQS 에 직접 접속한다.
+# inference-worker: SQS 에서 판별 작업을 받아 YOLOv5 모델(ONNX Runtime)로 판정하고 사건 상태에 반영한다 (ADR 0019, 설계 6.8). 명령 `flask judge-worker`.
+# Worker 는 **프로세스 안에서** 두 YOLOv5 모델을 ONNX Runtime 으로 돌리고(INFERENCE_BACKEND=onnx), DB·S3·SQS 에 직접 접속한다.
+# (R6-4: PyTorch 추론을 없애고 ONNX 로 통일했다. 근거: docs/DECISIONS 와 R6 측정. 롤백 = 앱 태그 pre-r6-4-pytorch 이미지 + Config 이전 커밋)
 # (옛 Phase 1 의 별도 inference HTTP 서비스는 없다.) HTTP 서버가 없어 Service 도 Ingress 도 없다.
 #
 # 이미지: "parking-guardian/inference-worker:<태그>" 는 자리표시자. images: 가 태그를, replacements 가 레지스트리(config.env 의 ECR_INFERENCE_WORKER)를 채운다.
-#   Dockerfile 의 `inference-worker` 타깃(API 의존성 + torch + YOLOv5)으로 앱 리포 CI 가 만들어 ECR 리포지토리 inference-worker 에 올린다.
+#   Dockerfile 의 `inference-worker` 타깃(API 의존성 + onnxruntime + OpenCV, torch 없음)으로 앱 리포 CI 가 만들어 ECR 리포지토리 inference-worker 에 올린다.
 #   이미지 태그가 아직 "unset" 이면(첫 CI 전) 이 Deployment 는 ImagePullBackOff 이지만, replicas 0 으로 만들어져 다른 워크로드에는 영향이 없다.
 #
 # 권한: ServiceAccount inference-worker → Pod Identity 역할 parking-guardian-worker (infra cluster 스택 iam_phase2.tf).
@@ -108,7 +109,7 @@ spec:
             sizeLimit: 1Gi # 모델 412 MB + 여유. Pod 마다 새로 받는다
 
       initContainers:
-        # 모델 버킷의 <MODEL_VERSION>/ 를 /models 로. S3 Gateway Endpoint 를 타서 NAT 를 거치지 않는다.
+        # 모델 버킷의 <MODEL_VERSION>-onnx/ (v1-onnx/) 를 /models/onnx/ 로. PyTorch 모델(v1/)은 더 이상 받지 않는다. S3 Gateway Endpoint 를 타서 NAT 를 거치지 않는다.
         # Worker 역할의 모델 읽기 권한(v*/ List·Get)이 infra cluster 모듈 iam.tf 에 있다.
         - name: fetch-models
           image: public.ecr.aws/aws-cli/aws-cli:2.38.6
@@ -117,9 +118,9 @@ spec:
             - |
               set -e
               echo "fetch-models start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-              aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}/" /models/ --no-progress
+              aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}-onnx/" /models/onnx/ --no-progress
               echo "fetch-models end   $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-              ls -l /models
+              ls -l /models/onnx
           env:
             - name: MODELS_BUCKET
               valueFrom:
@@ -139,12 +140,14 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
+          # R6-2B·R6-3 실측: ONNX 모델 268 MB 를 받을 때 쓰기 대기(dirty) 페이지 캐시 때문에 256Mi 는 OOMKilled 재시작이 반복(3/3)됐고
+          # 384·512Mi 는 정상이었다(필요량 약 430 MiB). 512Mi 로 올린 뒤 신규 노드 콜드 5회에서 재시작 0. init 종료 후 limit 은 해제된다.
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
-            limits:
               memory: 256Mi
+            limits:
+              memory: 512Mi
 
       containers:
         - name: inference-worker
@@ -161,7 +164,7 @@ spec:
           # 환경변수 4겹. 같은 키가 여러 곳에 있으면 **뒤에 오는 것이 이긴다**(Kubernetes 규칙):
           #   backend-config  Terraform 출력값 + 공통 고정값(DB_*, S3_BUCKET, SQS_*, STORAGE_BACKEND=s3, DB_SSLMODE …)
           #   queue-config    QUEUE_BACKEND=sqs
-          #   inference-worker-config   INFERENCE_BACKEND=yolo, TORCH_NUM_THREADS 등. 이 Pod 에만 필요한 값은 backend-config 와 따로 둔다
+          #   inference-worker-config   INFERENCE_BACKEND=onnx, ONNX_NUM_THREADS 등. 이 Pod 에만 필요한 값은 backend-config 와 따로 둔다
           #   pipeline-secrets  DB_USER / DB_PASSWORD 만 (JWT·시드 비밀 없음)
           #   pipeline-secrets  DB_USER / DB_PASSWORD 만 (JWT·시드 비밀 없음)
           envFrom:
@@ -212,9 +215,9 @@ spec:
             capabilities:
               drop: ["ALL"]
 
-          # 요청은 [추정]이다. 모델 2개를 스레드 1 로 돌린다:
-          #   로컬 Linux 최대 RSS 1363 MiB(+ SQLAlchemy·boto3 약 100 MiB) → 요청 1.5Gi, limit 2Gi. CPU 는 스레드 1 개 ≈ 1코어.
-          #   EKS 의 실측(Stage 8 부하 측정)으로 조정한다. CPU limit 은 두지 않는다.
+          # R6-3 최종 결정(2026-12-12): CPU request 1000m, memory request 1536Mi / limit 2Gi, 추론 스레드 1, CPU limit 없음, 노드당 Worker 1개.
+          #   ONNX Worker 피크 RSS 약 0.8 GiB, 건당 CPU 약 0.63초(실측). Worker 2개/노드 시험(800m×2): 처리량 +23% 였으나 건당 지연 +59%·
+          #   노드 CPU request 95% 라 채택하지 않았다. 근거와 수치는 R6-3 결과 문서.
           #   노드(m7i-flex.large, 2 vCPU)에는 Worker 가 노드당 1개 정도 들어가므로, 노드 수와 Worker 수가 함께 늘어야 한다(Stage 8).
           resources:
             requests:

@@ -723,38 +723,32 @@ def test_dashboard_design_catches_collapsed_row_mismatch(tmp_path, monkeypatch):
     assert any("접힌 Row" in p for p in cr.dashboard_design_problems())
 
 
-# --- R6 experiment-onnx 컴포넌트 -------------------------------------------------------------------------------------------
+# --- R6-4 최종 Worker 구성 ------------------------------------------------------------------------------------------------
 
-def _worker_objs(onnx: bool, extra=None):
-    image = "123.dkr.ecr/parking-guardian/inference-worker-onnx:t" if onnx else "123.dkr.ecr/parking-guardian/inference-worker:t"
-    args = ['aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}-onnx/" /models/onnx/'] if onnx else ['aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}/" /models/']
-    ann = {"pg/inference-backend": "onnx"} if onnx else {}
+def _final_objs():
     dep = {"kind": "Deployment", "metadata": {"name": "inference-worker"},
-           "spec": {"template": {"metadata": {"annotations": ann}, "spec": {
-               "initContainers": [{"name": "fetch-models", "args": args}],
-               "containers": [{"name": "inference-worker", "image": image, "resources": {"requests": {"cpu": "1"}}}]}}}}
+           "spec": {"template": {"metadata": {"annotations": {}}, "spec": {
+               "initContainers": [{"name": "fetch-models", "args": ['aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}-onnx/" /models/onnx/'],
+                                   "resources": {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "512Mi"}}}],
+               "containers": [{"name": "inference-worker", "image": "123.dkr.ecr/parking-guardian/inference-worker:t",
+                               "resources": {"requests": {"cpu": "1000m", "memory": "1.5Gi"}, "limits": {"memory": "2Gi"}}}]}}}}
     cfg = {"kind": "ConfigMap", "metadata": {"name": "inference-worker-config-abc"},
-           "data": {"INFERENCE_BACKEND": "onnx" if onnx else "yolo", "TORCH_NUM_THREADS": "1", **({"ONNX_NUM_THREADS": "1"} if onnx else {})}}
-    so = {"kind": "ScaledObject", "metadata": {"name": "inference-worker"}}
-    return [dep, cfg, so] + (extra or [])
+           "data": {"INFERENCE_BACKEND": "onnx", "ONNX_NUM_THREADS": "1"}}
+    return [dep, cfg]
 
 
-def test_onnx_component_ok_when_only_the_worker_is_swapped():
-    assert cr.onnx_experiment_problems(_worker_objs(False), _worker_objs(True)) == []
+def test_final_worker_config_is_ok():
+    assert cr.worker_final_problems(_final_objs()) == []
 
 
-def test_onnx_component_must_not_add_a_second_worker_or_scaledobject():
-    extra_dep = {"kind": "Deployment", "metadata": {"name": "inference-worker-onnx"}}
-    extra_so = {"kind": "ScaledObject", "metadata": {"name": "inference-worker-onnx"}}
-    probs = cr.onnx_experiment_problems(_worker_objs(False), _worker_objs(True, [extra_dep, extra_so]))
-    assert any("Deployment 목록" in p for p in probs) and any("ScaledObject 목록" in p for p in probs)
-
-
-def test_onnx_component_catches_wrong_image_model_prefix_threads_and_resources():
-    bad = _worker_objs(True)
-    bad[0]["spec"]["template"]["spec"]["containers"][0]["image"] = "123.dkr.ecr/parking-guardian/inference-worker:t"
-    bad[0]["spec"]["template"]["spec"]["initContainers"][0]["args"] = ['aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}/" /models/']
-    bad[0]["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "2"}}
-    bad[1]["data"]["ONNX_NUM_THREADS"] = "2"
-    probs = cr.onnx_experiment_problems(_worker_objs(False), bad)
-    assert len(probs) == 4
+def test_final_worker_config_catches_pytorch_leftovers_and_wrong_values():
+    bad = _final_objs()
+    spec = bad[0]["spec"]["template"]["spec"]
+    spec["containers"][0]["image"] = "123.dkr.ecr/parking-guardian/inference-worker-onnx:t"
+    spec["initContainers"][0]["args"] = ['aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}/" /models/']
+    spec["initContainers"][0]["resources"]["limits"]["memory"] = "256Mi"
+    spec["containers"][0]["resources"]["requests"]["cpu"] = "800m"
+    bad[1]["data"] = {"INFERENCE_BACKEND": "yolo", "TORCH_NUM_THREADS": "1"}
+    bad[0]["spec"]["template"]["metadata"]["annotations"] = {"pg/inference-backend": "onnx"}
+    probs = cr.worker_final_problems(bad)
+    assert len(probs) == 8, probs
