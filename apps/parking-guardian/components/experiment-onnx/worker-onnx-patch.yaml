@@ -1,0 +1,25 @@
+# inference-worker Deployment 를 ONNX 구성으로 바꾸는 strategic merge patch. 리스트 중 args 는 통째로 바뀌고, containers/initContainers 는 name 으로 합쳐진다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-worker
+  namespace: parking-guardian
+spec:
+  template:
+    metadata:
+      annotations:
+        pg/inference-backend: onnx # 어떤 방식이 떠 있는지 Pod 에서 바로 보이게. 측정 스크립트(e2e_bench)가 이 값과 이미지를 대조한다
+    spec:
+      initContainers:
+        - name: fetch-models
+          args:
+            - |
+              set -e
+              echo "fetch-models start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}-onnx/" /models/onnx/ --no-progress
+              echo "fetch-models end   $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              ls -l /models/onnx
+      containers:
+        - name: inference-worker
+          # 태그는 R6-2 에서 ONNX 이미지를 ECR 에 올릴 때(승인 후) 실제 값으로 바꾼다. "unset" 이면 Pod 는 ImagePullBackOff 이다(replicas 0 이면 영향 없음).
+          image: parking-guardian/inference-worker-onnx:unset

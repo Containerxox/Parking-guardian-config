@@ -946,6 +946,69 @@ def render(env: str) -> tuple[list[dict], str, bool]:
     return objs, text, faked
 
 
+# --- R6 실험 컴포넌트(experiment-onnx) ------------------------------------------------------------------------------------
+
+def onnx_experiment_problems(base_objs: list[dict], onnx_objs: list[dict]) -> list[str]:
+    """dev 렌더(base_objs)와 거기에 experiment-onnx 를 더한 렌더(onnx_objs)를 비교한다. R-018(같은 큐를 두 Worker 가 동시에 소비하지 않음)을 구조로 보장하는지 본다."""
+    problems = []
+
+    def kinds(objs, kind):
+        return sorted(o["metadata"]["name"] for o in objs if o.get("kind") == kind)
+    for kind in ("Deployment", "ScaledObject", "CronJob", "Job", "HorizontalPodAutoscaler"):
+        if kinds(base_objs, kind) != kinds(onnx_objs, kind):
+            problems.append(f"experiment-onnx 가 {kind} 목록을 바꿨다(Worker 를 하나 더 만들면 안 된다): {kinds(base_objs, kind)} → {kinds(onnx_objs, kind)}")
+    dep = next((o for o in onnx_objs if o.get("kind") == "Deployment" and o["metadata"]["name"] == "inference-worker"), None)
+    if dep is None:
+        return problems + ["experiment-onnx 렌더에 inference-worker Deployment 가 없다"]
+    spec = dep["spec"]["template"]["spec"]
+    main = next(c for c in spec["containers"] if c["name"] == "inference-worker")
+    if not main["image"].split(":")[0].endswith("/inference-worker-onnx"):
+        problems.append(f"이미지 저장소가 inference-worker-onnx 가 아니다: {main['image']}")
+    args = "".join(next(c for c in spec["initContainers"] if c["name"] == "fetch-models")["args"])
+    if "${MODEL_VERSION}-onnx/" not in args or "/models/onnx/" not in args:
+        problems.append("fetch-models 가 ONNX 모델 접두어(<MODEL_VERSION>-onnx/ → /models/onnx/)를 받지 않는다")
+    if dep["spec"]["template"]["metadata"].get("annotations", {}).get("pg/inference-backend") != "onnx":
+        problems.append("Pod 어노테이션 pg/inference-backend=onnx 가 없다")
+    cfgs = [o for o in onnx_objs if o.get("kind") == "ConfigMap" and o["metadata"]["name"].startswith("inference-worker-config")]
+    if len(cfgs) != 1 or cfgs[0]["data"].get("INFERENCE_BACKEND") != "onnx" or cfgs[0]["data"].get("ONNX_NUM_THREADS") != cfgs[0]["data"].get("TORCH_NUM_THREADS"):
+        problems.append("inference-worker-config 의 INFERENCE_BACKEND 가 onnx 가 아니거나 ONNX_NUM_THREADS 와 TORCH_NUM_THREADS 가 다르다(공정 비교 조건)")
+    base_dep = next(o for o in base_objs if o.get("kind") == "Deployment" and o["metadata"]["name"] == "inference-worker")
+    base_main = next(c for c in base_dep["spec"]["template"]["spec"]["containers"] if c["name"] == "inference-worker")
+    if base_main.get("resources") != main.get("resources"):
+        problems.append("실험 컴포넌트가 Worker 리소스를 바꿨다(한 번에 하나의 변수만 바꾼다: 인스턴스·리소스 변경은 별도 시험)")
+    return problems
+
+
+def render_with_onnx_component() -> tuple[list[dict], list[dict]]:
+    """dev 렌더와, 거기에 components/experiment-onnx 를 더한 렌더. 저장소는 바꾸지 않는다(임시 복사본)."""
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        sys.exit("kubectl 이 없다")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "parking-guardian"
+        shutil.copytree(APP_DIR, work)
+        config = work / "overlays" / "dev" / "env" / "config.env"
+        if not config.exists():
+            lines = [raw.split("  #")[0].rstrip() for raw in (work / "config.env.example").read_text(encoding="utf-8").splitlines()
+                     if raw.strip() and not raw.lstrip().startswith("#")]
+            config.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        comp = work / "components" / "experiment-onnx"
+        if not (comp / "onnx-image.env").exists():
+            shutil.copy(comp / "onnx-image.env.example", comp / "onnx-image.env")
+        wrap = work / "overlays" / "_onnx"
+        wrap.mkdir()
+        (wrap / "kustomization.yaml").write_text("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../dev\n"
+                                                 "components:\n  - ../../components/experiment-onnx\n", encoding="utf-8")
+        outs = []
+        for target in (work / "overlays" / "dev", wrap):
+            r = subprocess.run([kubectl, "kustomize", str(target)], capture_output=True, text=True, encoding="utf-8")
+            if r.returncode != 0:
+                check(False, f"[experiment-onnx] kubectl kustomize 실패: {r.stderr.strip()[:800]}")
+                return [], []
+            outs.append([d for d in yaml.safe_load_all(r.stdout) if d])
+    return outs[0], outs[1]
+
+
 # --- 환경별 검사 -------------------------------------------------------------------------------------------------------
 
 def check_env(env: str, show: bool) -> None:
@@ -1125,6 +1188,12 @@ def main() -> None:
         check_env(env, args.print)
     if not args.env:
         check_observability()
+        base, onnx = render_with_onnx_component()
+        if base:
+            probs = onnx_experiment_problems(base, onnx)
+            check(not probs, "experiment-onnx: Deployment 하나(inference-worker)만 ONNX 이미지·모델 접두어·설정으로 바뀌고 Worker·ScaledObject 가 늘지 않으며 리소스는 그대로")
+            for p in probs:
+                check(False, p)
     if not args.no_secret_scan:
         check_repo_secrets()
     print()

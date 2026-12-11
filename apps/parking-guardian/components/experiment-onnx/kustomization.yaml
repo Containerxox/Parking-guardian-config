@@ -1,0 +1,51 @@
+# R6 실험 컴포넌트: inference-worker 를 PyTorch 에서 ONNX Runtime 으로 바꾼다. **기본으로는 어느 overlay 에도 들어 있지 않다.**
+#
+# 왜 "같은 Deployment 를 바꾸는" 방식인가 (별도 Deployment 를 하나 더 만들지 않는 이유)
+#   - 같은 SQS 큐를 PyTorch Worker 와 ONNX Worker 가 동시에 소비하지 않아야 한다(DECISIONS R-018). Deployment 가 하나뿐이면 구조상 동시에 뜰 수 없다.
+#   - 이름·라벨·ScaledObject·PodMonitor·ServiceAccount·Grafana 대시보드(deployment="inference-worker", job=.../inference-worker)가 그대로라
+#     ONNX 전용 대시보드나 쿼리 변경이 필요 없다. 실행 중인 방식은 Pod 어노테이션 pg/inference-backend 와 컨테이너 이미지로 구분한다.
+#   - 되돌리기: overlay 의 components 에서 이 줄만 빼면 PyTorch 구성이 그대로 돌아온다(PyTorch 이미지·모델 접두어 v1/ 는 건드리지 않는다).
+#
+# 바꾸는 것(patch + 설정)
+#   이미지      parking-guardian/inference-worker-onnx (ECR 별도 저장소, torch 없음). 레지스트리는 onnx-image.env 의 ECR_INFERENCE_WORKER_ONNX 가 채운다.
+#   모델        S3 <MODEL_VERSION>-onnx/ → /models/onnx/ (PyTorch 모델 v1/ 와 접두어가 달라 서로 덮어쓰거나 섞이지 않는다. IAM v*/ 규칙 안)
+#   설정        INFERENCE_BACKEND=onnx, ONNX_NUM_THREADS(TORCH_NUM_THREADS 와 같은 값으로 맞춘다 = 공정 비교), 임계값·입력 크기는 그대로
+#   리소스·probe·KEDA·노드 배치는 기본 Deployment 그대로(한 번에 하나의 변수만 바꾼다: R6_PLAN §5)
+#
+# 사용 절차는 README.md. 렌더 검사는 scripts/check-render.py(experiment-onnx 항목).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+configMapGenerator:
+  - name: inference-worker-config
+    behavior: merge
+    literals:
+      - INFERENCE_BACKEND=onnx
+      - ONNX_NUM_THREADS=1 # TORCH_NUM_THREADS(base)와 같은 값. 스레드 수를 바꾸는 시험은 두 값을 함께 바꾼다
+  - name: experiment-onnx-image
+    envs:
+      - onnx-image.env
+    options:
+      disableNameSuffixHash: true
+
+patches:
+  - path: worker-onnx-patch.yaml
+    target:
+      kind: Deployment
+      name: inference-worker
+
+replacements:
+  # 레지스트리(<계정>.dkr.ecr.<리전>.amazonaws.com/parking-guardian/inference-worker-onnx)를 이미지의 ':' 앞부분에 채운다. 태그는 patch 의 값이 남는다.
+  - source:
+      kind: ConfigMap
+      name: experiment-onnx-image
+      fieldPath: data.ECR_INFERENCE_WORKER_ONNX
+    targets:
+      - select:
+          kind: Deployment
+          name: inference-worker
+        fieldPaths:
+          - spec.template.spec.containers.[name=inference-worker].image
+        options:
+          delimiter: ":"
+          index: 0
