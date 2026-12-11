@@ -544,5 +544,17 @@
  },
  "annotations": {
   "list": []
- }
+ },
+ "links": [
+  {
+   "type": "link",
+   "title": "Logs & Tracing",
+   "icon": "doc",
+   "tooltip": "같은 시간 범위의 로그와 job_id 추적",
+   "url": "/d/pg4-logs",
+   "keepTime": true,
+   "targetBlank": false,
+   "asDropdown": false
+  }
+ ]
 }

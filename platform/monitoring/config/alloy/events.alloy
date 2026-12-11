@@ -1,0 +1,55 @@
+// Alloy(이벤트용, Deployment 1개) — 쿠버네티스 이벤트(FailedScheduling, OOMKilled, 쿼터 부족 등)를 로그로 저장한다. (R4_PLAN §4)
+// 이벤트는 1시간 뒤 API 서버에서 사라진다(R2 에서 원인 조사에 방해가 됐다). 클러스터에 하나만 돌려야 중복이 없어 DaemonSet 과 분리했다.
+// level: 이벤트 type 이 Warning 이면 warn, Normal 이면 info.
+loki.source.kubernetes_events "events" {
+	job_name   = "kubernetes-events"
+	log_format = "logfmt"
+	forward_to = [loki.process.events.receiver]
+}
+
+loki.process "events" {
+	forward_to = [loki.write.loki.receiver]
+
+	stage.logfmt {
+		mapping = {
+			level     = "type",
+			namespace = "namespace",
+			reason    = "reason",
+			kind      = "kind",
+			name      = "name",
+		}
+	}
+
+	stage.template {
+		source   = "level"
+		template = "{{ if eq (printf \"%v\" .Value) \"Warning\" }}warn{{ else }}info{{ end }}"
+	}
+
+	stage.static_labels {
+		values = {app = "kubernetes-events", container = "alloy-events"}
+	}
+
+	stage.labels {
+		values = {level = "", namespace = ""}
+	}
+
+	stage.structured_metadata {
+		values = {reason = "reason", kind = "kind", name = "name"}
+	}
+
+	stage.label_keep {
+		values = ["namespace", "app", "container", "level"]
+	}
+}
+
+loki.write "loki" {
+	endpoint {
+		url                 = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+		tenant_id           = "pg"
+		batch_wait          = "1s"
+		batch_size          = "1MiB"
+		min_backoff_period  = "500ms"
+		max_backoff_period  = "5m"
+		max_backoff_retries = 0
+	}
+}

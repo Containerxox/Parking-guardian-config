@@ -1,0 +1,17 @@
+# Alloy 설정 파일 → ConfigMap (alloy-config, alloy-events-config). 상위 kustomization 이 이 폴더를 resources 로 가져온다.
+# 따로 둔 이유: 상위의 generatorOptions 가 모든 ConfigMap 에 grafana_dashboard=1 라벨을 붙이는데, 이 라벨이 있으면 Grafana sidecar 가
+#   Alloy 설정을 대시보드로 읽으려 한다. 하위 kustomization 은 자기 옵션만 쓰므로 라벨이 붙지 않는다.
+# 이름 고정(disableNameSuffixHash): Alloy 차트가 이 이름으로 마운트한다. 파일이 바뀌면 차트의 config-reloader 사이드카가 다시 읽는다(재시작 없음).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  - name: alloy-config
+    files:
+      - config.alloy
+  - name: alloy-events-config
+    files:
+      - events.alloy

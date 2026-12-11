@@ -1,0 +1,16 @@
+# Loki prod 값(코드·렌더 검증용. prod 는 아직 배포하지 않는다). 버킷 이름은 export-loki-values.py --env prod 가 채운다.
+loki:
+  storage:
+    bucketNames:
+      chunks: pg-prod-loki-REPLACE_ME
+      ruler: pg-prod-loki-REPLACE_ME
+      admin: pg-prod-loki-REPLACE_ME
+  limits_config:
+    retention_period: 720h # 일반 로그 30일
+    retention_stream:
+      - selector: '{level=~"warn|error"}' # 경고·오류 90일
+        priority: 10
+        period: 2160h
+singleBinary:
+  persistence:
+    size: 10Gi

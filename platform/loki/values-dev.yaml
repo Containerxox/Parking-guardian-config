@@ -1,0 +1,17 @@
+# Loki dev 값: 버킷 이름, 보존 기간, PVC 크기. 버킷 이름은 Terraform 출력(loki_bucket_name)이다 → scripts/export-loki-values.py 가 채운다.
+# 계정 ID 는 식별자일 뿐 자격 증명이 아니며 config.env 와 같은 방식으로 Git 에 둔다. 값이 아직 없으면 렌더 검사(check-render)가 실패한다.
+loki:
+  storage:
+    bucketNames:
+      chunks: pg-dev-loki-REPLACE_ME
+      ruler: pg-dev-loki-REPLACE_ME
+      admin: pg-dev-loki-REPLACE_ME
+  limits_config:
+    retention_period: 168h # 일반 로그 7일
+    retention_stream:
+      - selector: '{level=~"warn|error"}' # 경고·오류는 더 오래: 14일
+        priority: 10
+        period: 336h
+singleBinary:
+  persistence:
+    size: 5Gi

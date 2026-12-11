@@ -244,7 +244,7 @@ def argocd_problems(env: str) -> list[str]:
             for vf in s.get("helm", {}).get("valueFiles", []):
                 if vf.startswith("$values/") and not (REPO / vf.removeprefix("$values/")).is_file():
                     problems.append(f"{f.name}: valueFile {vf} 가 저장소에 없다")
-    expected = {"platform", "keda", "karpenter", "karpenter-config", "monitoring", "monitoring-config", "parking-guardian"}
+    expected = {"platform", "keda", "karpenter", "karpenter-config", "monitoring", "monitoring-config", "parking-guardian", "loki", "alloy", "alloy-events"}
     if set(apps) != expected:
         problems.append(f"Application 목록이 {sorted(expected)} 와 다르다: {sorted(apps)}")
     pg = apps.get("parking-guardian")
@@ -278,6 +278,11 @@ def argocd_problems(env: str) -> list[str]:
     mc = apps.get("monitoring-config")
     if mc and mc["spec"]["source"]["path"] != f"platform/monitoring/overlays/{env}":
         problems.append(f"monitoring-config 앱이 overlays/{env} 를 가리키지 않는다")
+    lk = apps.get("loki")
+    if lk:
+        files = [vf for s in lk["spec"]["sources"] for vf in s.get("helm", {}).get("valueFiles", [])]
+        if f"$values/platform/loki/values-{env}.yaml" not in files:
+            problems.append(f"loki 앱이 values-{env}.yaml 을 읽지 않는다(환경별 버킷·보존 값)")
     return problems
 
 
@@ -661,6 +666,155 @@ def observability_problems() -> list[str]:
     return problems
 
 
+# --- 로깅 R4 (Loki, Alloy) --------------------------------------------------------------------------------------------------
+LOKI_DIR = REPO / "platform" / "loki"
+ALLOY_CFG_DIR = MON / "config" / "alloy"
+LOG_ENV = {  # 환경별 계획값(R4_PLAN §15): (일반 보존, warn·error 보존, PVC)
+    "dev": ("168h", "336h", "5Gi"),
+    "prod": ("720h", "2160h", "10Gi"),
+}
+LABEL_ALLOW = {"namespace", "app", "container", "level"}
+LABEL_FORBIDDEN = {"job_id", "event_id", "session_id", "request_id", "machine_id", "command_id", "pod", "node"}
+LOKI_TENANT = "pg"
+BUCKET_OK = re.compile(r"pg-(dev|prod)-loki-(\d{12}|REPLACE_ME)")
+
+
+def strip_alloy_comments(text: str) -> str:
+    return "\n".join(l for l in text.splitlines() if not l.strip().startswith("//"))
+
+
+def alloy_config_problems(name: str, text: str) -> list[str]:
+    """Alloy 설정 한 파일: 인덱스 라벨 허용 목록, 테넌트, 재시도, 실험 기능(WAL) 미사용."""
+    body = strip_alloy_comments(text)
+    problems: list[str] = []
+    keeps = re.findall(r"stage\.label_keep\s*\{[^}]*?values\s*=\s*\[([^\]]*)\]", body)
+    if not keeps:
+        problems.append(f"{name}: stage.label_keep 이 없다(허용 목록 밖의 라벨이 새어 나갈 수 있다)")
+    for k in keeps:
+        extra = set(re.findall(r'"([^"]+)"', k)) - LABEL_ALLOW
+        if extra:
+            problems.append(f"{name}: label_keep 이 허용 목록 밖의 라벨을 둔다: {sorted(extra)}")
+    for block in re.findall(r"stage\.(?:labels|static_labels)\s*\{\s*values\s*=\s*\{([^}]*)\}", body):
+        keys = set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*=", block))
+        if keys & LABEL_FORBIDDEN:
+            problems.append(f"{name}: 라벨로 쓰면 안 되는 이름: {sorted(keys & LABEL_FORBIDDEN)}(카디널리티 폭증, structured metadata 로 둔다)")
+        if keys - LABEL_ALLOW:
+            problems.append(f"{name}: 허용 목록 밖의 라벨: {sorted(keys - LABEL_ALLOW)}")
+    tenants = re.findall(r'tenant_id\s*=\s*"([^"]*)"', body)
+    if not tenants or set(tenants) != {LOKI_TENANT}:
+        problems.append(f"{name}: loki.write 의 tenant_id 가 {LOKI_TENANT} 가 아니다: {tenants}")
+    if not re.search(r"max_backoff_retries\s*=\s*0\b", body):
+        problems.append(f"{name}: max_backoff_retries = 0(무제한 재시도, 결정 §18)이 아니다")
+    if re.search(r"^\s*wal\s*\{", body, re.M):
+        problems.append(f"{name}: loki.write 의 실험적 wal 기능을 쓴다(결정 §18: 쓰지 않는다)")
+    return problems
+
+
+def loki_config_problems(env: str, common: dict, per_env: dict, grafana: dict) -> list[str]:
+    """Loki 값(공통 + 환경), Grafana 값: 비공개 구성, 인증·테넌트, 보존, PVC 보존 정책, 버킷 이름."""
+    problems: list[str] = []
+    loki = common.get("loki") or {}
+    sb = common.get("singleBinary") or {}
+    if loki.get("auth_enabled") is not True:
+        problems.append("loki.auth_enabled 가 true 가 아니다(테넌트 pg 전제)")
+    if (common.get("gateway") or {}).get("enabled") is not False:
+        problems.append("gateway.enabled 가 false 가 아니다(외부로 노출되는 컴포넌트를 만들지 않는다)")
+    if (common.get("ingress") or {}).get("enabled") is not False:
+        problems.append("ingress.enabled 가 false 가 아니다(Loki 는 외부에 공개하지 않는다)")
+    if (sb.get("service") or {}).get("type") not in (None, "ClusterIP"):
+        problems.append(f"singleBinary.service.type 이 ClusterIP 가 아니다: {sb['service']['type']}")
+    if sb.get("replicas") != 1:
+        problems.append("singleBinary.replicas 가 1 이 아니다")
+    pers = sb.get("persistence") or {}
+    if not (pers.get("enableStatefulSetAutoDeletePVC") is True and pers.get("whenDeleted") == "Retain" and pers.get("whenScaled") == "Retain"):
+        problems.append("Loki PVC 보존 정책이 whenDeleted/whenScaled=Retain(+ enableStatefulSetAutoDeletePVC=true)이 아니다(결정 §18)")
+    comp = loki.get("compactor") or {}
+    if not (comp.get("retention_enabled") is True and comp.get("delete_request_store") == "s3"):
+        problems.append("compactor.retention_enabled=true 와 delete_request_store=s3 가 필요하다(보존 삭제)")
+    if (loki.get("limits_config") or {}).get("discover_log_levels") is not False:
+        problems.append("limits_config.discover_log_levels 가 false 가 아니다(Alloy 가 level 을 정한다)")
+    if not (loki.get("ingester") or {}).get("wal", {}).get("flush_on_shutdown"):
+        problems.append("ingester.wal.flush_on_shutdown 이 true 가 아니다(롤링 재시작에서 로그 보호)")
+    # 환경 값
+    want_days, want_alert, want_pvc = LOG_ENV[env]
+    lim = (per_env.get("loki") or {}).get("limits_config") or {}
+    if lim.get("retention_period") != want_days:
+        problems.append(f"values-{env}.yaml retention_period 가 {want_days} 가 아니다: {lim.get('retention_period')}")
+    streams = lim.get("retention_stream") or []
+    if not (len(streams) == 1 and streams[0].get("period") == want_alert and streams[0].get("selector") == '{level=~"warn|error"}' and streams[0].get("priority") == 10):
+        problems.append(f"values-{env}.yaml retention_stream 이 warn|error {want_alert}(priority 10) 하나가 아니다: {streams}")
+    if ((per_env.get("singleBinary") or {}).get("persistence") or {}).get("size") != want_pvc:
+        problems.append(f"values-{env}.yaml PVC 크기가 {want_pvc} 가 아니다")
+    buckets = ((((per_env.get("loki") or {}).get("storage")) or {}).get("bucketNames")) or {}
+    names = {buckets.get("chunks"), buckets.get("ruler"), buckets.get("admin")}
+    if len(names) != 1 or not all(isinstance(n, str) and BUCKET_OK.fullmatch(n) and n.startswith(f"pg-{env}-loki-") for n in names):
+        problems.append(f"values-{env}.yaml 버킷 이름이 pg-{env}-loki-<계정ID 12자리 또는 REPLACE_ME> 하나가 아니다: {sorted(map(str, names))}")
+    # Grafana
+    g = grafana.get("grafana") or {}
+    res = g.get("resources") or {}
+    if (res.get("requests") or {}).get("memory") != "384Mi" or (res.get("limits") or {}).get("memory") != "768Mi":
+        problems.append("Grafana 메모리가 요청 384Mi / 상한 768Mi 가 아니다(결정 §18)")
+    ds = [d for d in (g.get("additionalDataSources") or []) if d.get("type") == "loki"]
+    if len(ds) != 1:
+        problems.append("Grafana 에 Loki 데이터소스가 하나가 아니다")
+    else:
+        d = ds[0]
+        if (d.get("jsonData") or {}).get("httpHeaderName1") != "X-Scope-OrgID" or (d.get("secureJsonData") or {}).get("httpHeaderValue1") != LOKI_TENANT:
+            problems.append(f"Grafana Loki 데이터소스의 테넌트 헤더가 X-Scope-OrgID: {LOKI_TENANT} 가 아니다")
+        if not str(d.get("url", "")).startswith("http://loki.monitoring.svc"):
+            problems.append(f"Grafana Loki 데이터소스 URL 이 클러스터 내부 주소가 아니다: {d.get('url')}")
+    return problems
+
+
+def loki_exposure_problems(files: dict[str, str]) -> list[str]:
+    """저장소의 쿠버네티스 매니페스트 중 Loki·Alloy 를 외부로 내보내는 Ingress / LoadBalancer / NodePort 가 있는지."""
+    problems = []
+    for name, text in files.items():
+        try:
+            docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+        except yaml.YAMLError:
+            continue
+        for d in docs:
+            kind, meta = d.get("kind"), d.get("metadata") or {}
+            blob = yaml.safe_dump(d)
+            about = re.search(r"\b(loki|alloy)\b", blob, re.I) is not None
+            if kind == "Ingress" and about:
+                problems.append(f"{name}: Loki·Alloy 를 가리키는 Ingress {meta.get('name')} 가 있다(비공개 원칙)")
+            if kind == "Service" and about and (d.get("spec") or {}).get("type") in ("LoadBalancer", "NodePort"):
+                problems.append(f"{name}: Service {meta.get('name')} 가 {(d['spec'])['type']} 이다(비공개 원칙)")
+    return problems
+
+
+def logging_problems() -> list[str]:
+    problems: list[str] = []
+    common = yaml.safe_load((LOKI_DIR / "values.yaml").read_text(encoding="utf-8"))
+    grafana = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
+    for env in ENVS:
+        per_env = yaml.safe_load((LOKI_DIR / f"values-{env}.yaml").read_text(encoding="utf-8"))
+        problems += loki_config_problems(env, common, per_env, grafana)
+    alloy_files = sorted(ALLOY_CFG_DIR.glob("*.alloy"))
+    if len(alloy_files) != 2:
+        problems.append(f"Alloy 설정 파일이 config.alloy, events.alloy 두 개가 아니다: {[f.name for f in alloy_files]}")
+    for f in alloy_files:
+        problems += alloy_config_problems(f.name, f.read_text(encoding="utf-8"))
+    manifests = {}
+    for base in ("apps", "platform", "argocd"):
+        for f in (REPO / base).rglob("*.yaml"):
+            if "values" in f.name:
+                continue
+            manifests[str(f.relative_to(REPO)).replace("\\", "/")] = f.read_text(encoding="utf-8")
+    problems += loki_exposure_problems(manifests)
+    # Alloy ServiceMonitor 가 지우는 지표를 우리 대시보드가 쓰는지
+    patterns = []
+    for name in ("values.yaml", "values-events.yaml"):
+        av = yaml.safe_load((REPO / "platform" / "alloy" / name).read_text(encoding="utf-8"))
+        patterns += drop_name_patterns((av.get("serviceMonitor") or {}).get("metricRelabelings"))
+    dash = {str(f.relative_to(REPO)): f.read_text(encoding="utf-8") for f in DASH_DIR.glob("*.json")}
+    for hit in dropped_names_used(patterns, {k: v for k, v in dash.items() if "logs" in k}):
+        problems.append(f"Alloy 가 지우는 지표를 로그 대시보드가 쓴다: {hit}")
+    return problems
+
+
 def default_dashboard_problems() -> tuple[list[str], bool]:
     """helm 으로 monitoring 차트를 렌더해 기본 규칙 alert 0 개·기본 대시보드 규칙 이름 충족을 본다. (문제, 검사 수행 여부)"""
     helm = shutil.which("helm")
@@ -685,6 +839,10 @@ def check_observability() -> None:
     print("\n=== 관측성(R3) ===")
     probs = observability_problems()
     check(not probs, "Alertmanager·Alert Rule 12개 유지, 기본 규칙 Recording 만, 지우는 지표 미사용, pg: 규칙 이름 정의됨")
+    for p in probs:
+        check(False, p)
+    probs = logging_problems()
+    check(not probs, "로깅(R4): Loki 비공개·테넌트 pg·환경별 보존/PVC·Retain, Alloy 라벨 허용 목록·WAL 미사용, Grafana 384/768Mi")
     for p in probs:
         check(False, p)
     probs, ran = default_dashboard_problems()

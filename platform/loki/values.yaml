@@ -1,0 +1,128 @@
+# Loki 차트(grafana-community/loki 22.0.0 = Loki 3.7.11) 공통 값. argocd/envs/<환경>/apps/loki.yaml 이 이 파일 다음에 values-<환경>.yaml 을 읽는다.
+# 환경마다 다른 것(버킷 이름, 보존 기간, PVC 크기)은 values-<환경>.yaml 에만 둔다. 계획과 근거: capston/docs/r4-logging/R4_PLAN.md §15~18.
+#
+# 구성: SingleBinary(한 Pod 가 모든 역할) 1 replica. 이 규모(로그 유입 1~2 MB/분 이하)에 분산 구성은 과하다.
+#   데이터: 청크·인덱스 = S3(Terraform 이 만든 버킷), PVC = WAL(아직 S3 에 안 나간 로그 보호)과 compactor 작업 파일.
+# 외부 노출 없음: Service 는 ClusterIP 만, gateway·Ingress·LoadBalancer 없음. 접근자는 Alloy(쓰기)와 Grafana(읽기)뿐이다.
+#   auth_enabled 는 "테넌트 구분"이지 사용자 인증이 아니다(X-Scope-OrgID 를 아는 클라이언트는 읽고 쓸 수 있다) → 접근 경로 자체를 막는 것이 보안이다.
+#   NetworkPolicy 는 이 클러스터에서 집행되지 않아(aws-node 집행 꺼짐) 쓰지 않는다: 향후 보안 개선 항목(R4_PLAN §18).
+# 인증(AWS): EKS Pod Identity. ServiceAccount 이름 loki(namespace monitoring)가 infra 의 Pod Identity 연결과 계약이다(infra modules/cluster/iam_loki.tf).
+#   연결이 Pod 보다 먼저 있어야 자격 증명이 주입된다. 없이 떴다면 `kubectl -n monitoring rollout restart sts loki`.
+
+fullnameOverride: loki # Service 이름 loki (Alloy·Grafana 가 http://loki.monitoring.svc.cluster.local:3100 으로 접근)
+deploymentMode: SingleBinary
+
+serviceAccount:
+  create: true
+  name: loki # infra Pod Identity 연결 대상
+
+loki:
+  auth_enabled: true # 테넌트 pg 하나. 나중에 감사 로그 테넌트(pg-audit)를 분리할 여지를 남긴다
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: s3
+    s3:
+      region: ap-northeast-2
+      # 자격 증명 없음: Pod Identity 가 AWS_CONTAINER_CREDENTIALS_FULL_URI 를 주입하고 SDK 기본 체인이 읽는다
+    bucketNames: # values-<환경>.yaml 이 채운다(같은 버킷 하나를 청크·ruler·admin 에 쓴다)
+      chunks: ""
+      ruler: ""
+      admin: ""
+  schemaConfig:
+    configs:
+      - from: "2024-04-01" # 새 클러스터라 오래된 날짜로 둔다. 새 스키마가 필요하면 미래 날짜 항목을 추가한다
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+  limits_config:
+    # 보존 기간(retention_period, retention_stream)은 values-<환경>.yaml
+    reject_old_samples: true
+    reject_old_samples_max_age: 168h # 밀린 로그 재전송 허용 범위
+    max_cache_freshness_per_query: 10m
+    split_queries_by_interval: 15m
+    query_timeout: 300s
+    volume_enabled: true
+    allow_structured_metadata: true # job_id·event_id 등은 라벨이 아니라 structured metadata (스키마 v13 + TSDB)
+    discover_log_levels: false # Alloy 가 level 을 정규화해 라벨로 만든다. Loki 가 같은 이름의 level 메타데이터를 또 만들어 충돌하지 않게 끈다
+    max_label_names_per_series: 8
+    max_global_streams_per_user: 2000 # 라벨 폭주 방지(예상 스트림 수 50~100)
+  compactor:
+    working_directory: /var/loki/compactor
+    retention_enabled: true # Loki 가 보존 기간이 지난 로그를 지운다(S3 Lifecycle 은 보조, 별도 승인 후 추가)
+    delete_request_store: s3 # retention 사용 시 필수
+    compaction_interval: 10m
+    retention_delete_delay: 2h
+  ingester:
+    chunk_idle_period: 30m
+    max_chunk_age: 2h
+    wal:
+      enabled: true
+      dir: /var/loki/wal
+      flush_on_shutdown: true # 종료할 때 메모리의 청크를 S3 로 내보낸다(롤링 재시작에서 로그 유지)
+  analytics:
+    reporting_enabled: false # 사용 통계 전송 끔
+  server:
+    log_level: info
+    http_listen_port: 3100
+  pattern_ingester:
+    enabled: false
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    # size 는 values-<환경>.yaml
+    storageClass: gp3 # platform/storageclass-gp3.yaml
+    # PVC 를 지키는 쪽을 택했다: StatefulSet 을 지우거나 줄여도 WAL 이 든 PVC 가 남는다(S3 에 안 나간 최근 로그 보호). 정리는 사람이 한다.
+    enableStatefulSetAutoDeletePVC: true # true 여야 아래 두 값이 StatefulSet 에 실제로 쓰인다(차트 _workload.tpl)
+    whenDeleted: Retain
+    whenScaled: Retain
+  resources:
+    # 실측 전 추정값(R4-5 에서 조정). CPU 요청은 두지 않는다(저장소 원칙: 노드 CPU 를 앱 Pod 에 양보). 메모리만 요청·상한.
+    requests: { memory: 256Mi }
+    limits: { memory: 512Mi }
+  podDisruptionBudget:
+    enabled: false # 1 replica 라 PDB 가 노드 드레인(Karpenter 통합·업그레이드)을 막는다
+
+# --- 쓰지 않는 구성 요소 ---
+# SingleBinary 에서는 아래 세 역할(write/read/backend)을 쓰지 않는다(차트 기본 3 → 0). 나머지(ingester·querier 등)는 기본이 0 이다.
+backend: { replicas: 0 }
+read: { replicas: 0 }
+write: { replicas: 0 }
+
+# 외부 공개 경로를 만들지 않는다
+gateway:
+  enabled: false
+ingress:
+  enabled: false
+
+# 캐시·카나리·시험 Pod 는 쓰지 않는다(메모리를 아낀다. 캐시는 이 규모에서 이득이 없다)
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+sidecar:
+  rules:
+    enabled: false # ruler(알림 규칙)를 쓰지 않는다: 알림 규칙은 신규 프로젝트 범위
+
+# Prometheus 가 Loki 지표를 수집한다(ServiceMonitor). 대시보드·규칙은 차트 것을 쓰지 않는다(우리 대시보드는 monitoring-config)
+monitoring:
+  dashboards:
+    enabled: false
+  rules:
+    enabled: false
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+  selfMonitoring:
+    enabled: false
+    grafanaAgent:
+      installOperator: false

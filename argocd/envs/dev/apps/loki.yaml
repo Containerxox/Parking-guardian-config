@@ -1,0 +1,45 @@
+# Loki (R4): 로그 저장소. Helm 차트 grafana-community/loki. 소스가 둘이다(multi-source): 차트는 Helm 저장소에서, 값(platform/loki/)은 이 config 리포에서.
+# 구성·보존·보안 결정은 platform/loki/values.yaml 머리말과 capston/docs/r4-logging/R4_PLAN.md §15~18.
+#
+# 적용 순서 의존성:
+#   1) infra: data 스택(Loki 버킷) → cluster 스택(Pod Identity monitoring/loki ↔ IAM 역할). 없이 Loki 가 뜨면 S3 자격 증명이 없어 시작하지 못한다(rollout restart).
+#   2) values-<환경>.yaml 의 버킷 이름: scripts/export-loki-values.py 로 채운다(REPLACE_ME 가 남아 있으면 check-render 가 실패한다).
+# 삭제: PVC 는 whenDeleted/whenScaled Retain 이라 앱을 지워도 남는다(WAL 보호). 완전히 정리할 때 `kubectl -n monitoring delete pvc -l app.kubernetes.io/name=loki` 를 사람이 한다.
+# 접근: 외부에 노출하지 않는다(ClusterIP). 운영자는 Grafana(데이터소스 Loki) 또는 kubectl port-forward.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: loki
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://grafana-community.github.io/helm-charts
+      chart: loki
+      targetRevision: 22.0.0 # Loki 3.7.11
+      helm:
+        releaseName: loki
+        valueFiles:
+          - $values/platform/loki/values.yaml
+          - $values/platform/loki/values-dev.yaml
+    - repoURL: https://github.com/Containerxox/Parking-guardian-config.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

@@ -13,6 +13,7 @@ resources:
   - rules/pg-alert-test.yaml # 통제된 Firing/Resolved 시험용(평소 침묵)
   - podmonitors-gitops.yaml # R3-6: Argo CD·ESO 지표 수집(PodMonitor, 수집·시각화만)
   - rules/pg-recording.yaml # R3: 대시보드 계산용 Recording Rule(알림 아님, DECISIONS R-024)
+  - alloy # R4: Alloy 설정 ConfigMap(라벨 없이 따로 생성)
 
 generatorOptions:
   disableNameSuffixHash: true # 대시보드 ConfigMap 은 이름이 고정이어야 sidecar 가 같은 대시보드로 갱신한다
@@ -45,6 +46,9 @@ configMapGenerator:
   - name: dashboard-gitops-secrets # R3-6: Argo CD·ESO 지표(PodMonitor argocd·external-secrets) 필요
     files:
       - dashboards/gitops-secrets.json
+  - name: dashboard-logs-tracing # R4: Loki(테넌트 pg) 데이터소스와 Alloy 수집이 필요. 로그 + 일부 Prometheus 지표
+    files:
+      - dashboards/logs-tracing.json
   # Phase 1 대시보드는 삭제하지 않고 보존한다(동기 /device/detections·추론 락 등 Phase 1 지표 기준). 폴더만 'Phase 1 참고' 로 구분한다.
   - name: dashboard-phase-comparison
     files:

@@ -1,0 +1,64 @@
+# Alloy(grafana/alloy 차트 1.16.1 = Alloy v1.22.1) — 로그 수집용 DaemonSet. argocd/envs/<환경>/apps/alloy.yaml 이 읽는다. (R4, R4_PLAN §4·§6)
+# 설정 파일은 이 값에 넣지 않고 platform/monitoring/config/alloy/config.alloy 에서 ConfigMap(alloy-config)으로 만든다(monitoring-config 앱).
+#   이유: 설정을 독립된 .alloy 파일로 두면 Docker 의 Alloy 로 검증(scripts/check-alloy.py)할 수 있고, Helm 값의 이스케이프 이중 지옥을 피한다.
+#
+# 하는 일: 노드마다 한 개가 떠서 /var/log/pods 의 컨테이너 로그 파일을 읽어 Loki 로 보낸다. 노드가 4대(Inference 포함)면 4개.
+# 접근: Service 는 ClusterIP, 외부 노출 없음. 지표(포트 12345)는 ServiceMonitor 로 Prometheus 가 수집한다.
+
+alloy:
+  configMap:
+    create: false
+    name: alloy-config
+    key: config.alloy
+  enableReporting: false # 사용 통계 전송 끔
+  storagePath: /var/lib/alloy # positions(어디까지 읽었는지)를 저장하는 곳. 아래 hostPath 로 영속화 → Alloy 가 재시작해도 이어 읽는다
+  mounts:
+    varlog: true # 호스트 /var/log 를 읽기 전용으로 마운트(/var/log/pods 의 컨테이너 로그)
+    extra:
+      - name: alloy-data
+        mountPath: /var/lib/alloy
+  extraEnv:
+    - name: NODE_NAME # config.alloy 가 이 노드의 Pod 만 고르는 데 쓴다
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+  resources:
+    # 실측 전 추정값(R4-5 에서 조정). CPU 요청은 노드 안에서 앱 Pod 와 경쟁하지 않도록 작게, 메모리는 요청·상한.
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+
+controller:
+  type: daemonset
+  tolerations:
+    # Karpenter 풀(general, inference)은 pg/pool taint 가 있다. 로그는 모든 노드에서 모아야 하므로 허용한다
+    - key: pg/pool
+      operator: Exists
+      effect: NoSchedule
+  volumes:
+    extra:
+      - name: alloy-data
+        hostPath:
+          path: /var/lib/alloy
+          type: DirectoryOrCreate
+
+# 최소 권한: discovery.kubernetes(role=pod)가 Pod 목록을 읽는 것만 필요하다.
+# 차트 기본 규칙은 모든 네임스페이스의 Secret·ConfigMap 읽기까지 포함하므로 덮어쓴다(리스트는 통째로 교체된다).
+rbac:
+  create: true
+  rules:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["get", "list", "watch"]
+  # 빈 목록이면 차트가 잘못된 YAML 을 만든다. 쓰지 않아도 무해한 규칙 하나(지표 경로 읽기)만 둔다(리소스 접근 권한 없음)
+  clusterRules:
+    - nonResourceURLs: ["/metrics"]
+      verbs: ["get"]
+
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  metricRelabelings:
+    # 수집하지 않는 지표: 쓰지 않는 Go 런타임 상세와 gRPC·REST 클라이언트 히스토그램(시계열 절약, 대시보드는 이 이름을 쓰지 않는다)
+    - sourceLabels: [__name__]
+      regex: "go_sched_.*|go_gc_.*_bucket|rest_client_.*_bucket|grpc_.*_bucket"
+      action: drop

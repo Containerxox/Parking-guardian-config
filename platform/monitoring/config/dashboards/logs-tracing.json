@@ -1,0 +1,1010 @@
+{
+ "uid": "pg4-logs",
+ "title": "Parking Guardian / Logs & Tracing",
+ "tags": [
+  "parking-guardian",
+  "phase2",
+  "r4"
+ ],
+ "timezone": "Asia/Seoul",
+ "editable": true,
+ "graphTooltip": 1,
+ "refresh": "30s",
+ "time": {
+  "from": "now-1h",
+  "to": "now"
+ },
+ "schemaVersion": 39,
+ "version": 1,
+ "panels": [
+  {
+   "type": "text",
+   "title": "",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 3
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "**Logs & Tracing** ① 로그량·수준 ② 앱 수명주기 이벤트 ③ **작업 추적**(job_id·event_id·session_id 를 위 변수에 넣는다) ④ 쿠버네티스 이벤트·플랫폼 오류 ⑤ 로그 수집 건강. 라벨(인덱스)은 namespace·app·container·level 뿐이고 ID 는 structured metadata 라 `| job_id=\"...\"` 로 거른다. 로그 줄을 펼쳐 job_id 옆 링크를 누르면 같은 작업의 전체 흐름으로 간다. 수집은 \"무손실 보장\"이 아니다(Pod·노드 급종료, Loki 장시간 장애 때 일부 유실 가능, ⑤ 에서 전송 실패를 본다)."
+   },
+   "id": 1
+  },
+  {
+   "type": "timeseries",
+   "title": "① 로그 줄 수/초 (level 별)",
+   "description": "level 은 debug|info|warn|error|unknown 5종. 급증하는 level 이 있으면 ② 로 내려가 원인 이벤트를 본다.",
+   "gridPos": {
+    "x": 0,
+    "y": 3,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (level)(rate({namespace=~\".+\"}[$__interval]))",
+     "legendFormat": "{{level}}",
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "queryType": "range"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "id": 2
+  },
+  {
+   "type": "timeseries",
+   "title": "① warn·error 줄 수 (앱·플랫폼별, 5분 증가)",
+   "description": "어느 컴포넌트가 경고·오류를 내는지. 보존이 길다(Dev 14일/Prod 90일).",
+   "gridPos": {
+    "x": 8,
+    "y": 3,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (namespace, app)(count_over_time({level=~\"warn|error\"}[5m]))",
+     "legendFormat": "{{namespace}}/{{app}}",
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "queryType": "range"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "id": 3
+  },
+  {
+   "type": "timeseries",
+   "title": "① 로그 바이트/초 (앱별)",
+   "description": "저장·비용에 직결되는 양. 프로브 줄은 앱에서 제외했다(2xx healthz/readyz).",
+   "gridPos": {
+    "x": 16,
+    "y": 3,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (app)(bytes_rate({namespace=~\".+\"}[$__interval]))",
+     "legendFormat": "{{app}}",
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "queryType": "range"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "id": 4
+  },
+  {
+   "type": "timeseries",
+   "title": "② 앱 수명주기 이벤트 (이벤트별, 5분 증가)",
+   "description": "job_accepted → job_published → job_claimed → job_done|job_stale 가 정상 흐름. job_publish_failed·job_dead_lettered·inference_failed 는 이상. job_stale 은 순서 가드의 정상 처리(info).",
+   "gridPos": {
+    "x": 0,
+    "y": 11,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (event)(count_over_time({namespace=\"parking-guardian\"} | event=~\".+\" [5m]))",
+     "legendFormat": "{{event}}",
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "queryType": "range"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "id": 5
+  },
+  {
+   "type": "timeseries",
+   "title": "② 비정상 이벤트 (5분 증가)",
+   "description": "warn·error 수준의 수명주기 이벤트만. 비어 있으면 정상.",
+   "gridPos": {
+    "x": 12,
+    "y": 11,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "sum by (event)(count_over_time({namespace=\"parking-guardian\", level=~\"warn|error\"} | event=~\".+\" [5m]))",
+     "legendFormat": "{{event}}",
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "queryType": "range"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "id": 6
+  },
+  {
+   "type": "logs",
+   "title": "② warn·error 로그 (앱)",
+   "description": "예외는 error_type 과 스크러빙된 트레이스백(exc)이 함께 있다. 민감 정보는 앱·Alloy 두 단계에서 마스킹한다.",
+   "gridPos": {
+    "x": 0,
+    "y": 19,
+    "w": 24,
+    "h": 9
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{namespace=\"parking-guardian\", level=~\"warn|error\"}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 7
+  },
+  {
+   "type": "text",
+   "title": "",
+   "gridPos": {
+    "x": 0,
+    "y": 28,
+    "w": 24,
+    "h": 2
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "**③ 작업 추적** 위쪽 변수에 job_id(또는 event_id, session_id)를 넣으면 해당 값의 로그만 시간순으로 본다. 기본값 `.+` 는 \"그 필드가 있는 모든 줄\"이다. 흐름: 접수(job_accepted) → 발행(job_published) → 수신(job_claimed) → 판정(job_done|job_stale). 같은 event_id 가 두 번 보이면 중복 접수(duplicate_event)."
+   },
+   "id": 8
+  },
+  {
+   "type": "logs",
+   "title": "③ job_id 로 추적",
+   "description": "한 작업의 접수→발행→수신→판정 전체.",
+   "gridPos": {
+    "x": 0,
+    "y": 30,
+    "w": 12,
+    "h": 10
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{namespace=\"parking-guardian\"} | job_id=~\"$job_id\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 9
+  },
+  {
+   "type": "logs",
+   "title": "③ event_id 로 추적",
+   "description": "같은 사진 이벤트의 재전송·중복 접수.",
+   "gridPos": {
+    "x": 12,
+    "y": 30,
+    "w": 12,
+    "h": 10
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{namespace=\"parking-guardian\"} | event_id=~\"$event_id\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 10
+  },
+  {
+   "type": "logs",
+   "title": "③ session_id 로 추적 (seq 순서)",
+   "description": "한 주차 세션의 이벤트 순서. stale 판정의 이유(늦게 도착한 오래된 seq)를 확인한다.",
+   "gridPos": {
+    "x": 0,
+    "y": 40,
+    "w": 24,
+    "h": 8
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{namespace=\"parking-guardian\"} | session_id=~\"$session_id\" | line_format \"seq={{.seq}} {{.event}} {{.msg}}\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 11
+  },
+  {
+   "type": "logs",
+   "title": "④ 쿠버네티스 경고 이벤트",
+   "description": "FailedScheduling, OOMKilled, 쿼터 부족 등. 클러스터에는 1시간만 남지만 여기에는 보존 기간 동안 남는다.",
+   "gridPos": {
+    "x": 0,
+    "y": 48,
+    "w": 12,
+    "h": 9
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{app=\"kubernetes-events\", level=\"warn\"}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 12
+  },
+  {
+   "type": "logs",
+   "title": "④ 플랫폼 오류 로그 (Argo·ESO·Karpenter·KEDA·모니터링)",
+   "description": "배포가 안 바뀌거나(Argo), 비밀을 못 읽거나(ESO), 노드가 안 늘 때(Karpenter) 원인 로그.",
+   "gridPos": {
+    "x": 12,
+    "y": 48,
+    "w": 12,
+    "h": 9
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "expr": "{namespace=~\"argocd|external-secrets|karpenter|keda|monitoring\", level=\"error\"}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "showLabels": false,
+    "showCommonLabels": false,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "id": 13
+  },
+  {
+   "type": "timeseries",
+   "title": "⑤ Alloy 전송 줄 수 / 버려진 줄 수 (초당)",
+   "description": "버려짐이 0 보다 크면 로그가 유실되고 있다(재시도는 무제한이라 평소 0). 지표 이름은 배포 후 확인.",
+   "gridPos": {
+    "x": 0,
+    "y": 57,
+    "w": 8,
+    "h": 7
+   },
+   "targets": [
+    {
+     "expr": "sum(rate(loki_write_sent_entries_total[5m]))",
+     "legendFormat": "전송",
+     "refId": "A"
+    },
+    {
+     "expr": "sum(rate(loki_write_dropped_entries_total[5m]))",
+     "legendFormat": "버려짐",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 14
+  },
+  {
+   "type": "timeseries",
+   "title": "⑤ Loki 수신 바이트/초, 활성 스트림 수",
+   "description": "스트림 수는 라벨 조합 수(예상 50~100). 계속 늘면 라벨에 값이 계속 바뀌는 필드가 들어간 것이다.",
+   "gridPos": {
+    "x": 8,
+    "y": 57,
+    "w": 8,
+    "h": 7
+   },
+   "targets": [
+    {
+     "expr": "sum(rate(loki_distributor_bytes_received_total[5m]))",
+     "legendFormat": "수신 바이트/초",
+     "refId": "A"
+    },
+    {
+     "expr": "sum(loki_ingester_memory_streams)",
+     "legendFormat": "활성 스트림",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 15
+  },
+  {
+   "type": "timeseries",
+   "title": "⑤ Loki·Alloy 메모리 (작업 집합)",
+   "description": "Loki 상한 512Mi, Alloy 상한 256Mi. 상한에 가까우면 OOMKilled 위험.",
+   "gridPos": {
+    "x": 16,
+    "y": 57,
+    "w": 8,
+    "h": 7
+   },
+   "targets": [
+    {
+     "expr": "max by (pod)(container_memory_working_set_bytes{namespace=\"monitoring\", container=~\"loki|alloy\"})",
+     "legendFormat": "{{pod}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 16
+  },
+  {
+   "type": "timeseries",
+   "title": "⑤ Loki PVC 사용률 (WAL·compactor)",
+   "description": "WAL 이 90% 를 넘으면 Loki 가 새 쓰기를 거부한다(R4_PLAN §17-5). 80% 선을 넘으면 용량을 키우는 것을 검토한다.",
+   "gridPos": {
+    "x": 0,
+    "y": 64,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "max(kubelet_volume_stats_used_bytes{namespace=\"monitoring\", persistentvolumeclaim=~\"storage-loki-.*\"}) / max(kubelet_volume_stats_capacity_bytes{namespace=\"monitoring\", persistentvolumeclaim=~\"storage-loki-.*\"})",
+     "legendFormat": "사용률",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
+     },
+     "min": 0,
+     "decimals": 1,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#d03b3b",
+        "value": 0.8
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 17
+  },
+  {
+   "type": "timeseries",
+   "title": "⑤ Loki·Alloy 수집 대상 up",
+   "description": "1=정상. 0 이거나 없으면 수집기·저장소가 내려간 것이다.",
+   "gridPos": {
+    "x": 8,
+    "y": 64,
+    "w": 16,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "up{namespace=\"monitoring\", pod=~\"loki-.*|alloy-.*\"}",
+     "legendFormat": "{{pod}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 18
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "type": "textbox",
+    "name": "job_id",
+    "label": "job_id",
+    "query": ".+",
+    "current": {
+     "text": ".+",
+     "value": ".+"
+    },
+    "options": [
+     {
+      "selected": true,
+      "text": ".+",
+      "value": ".+"
+     }
+    ],
+    "hide": 0
+   },
+   {
+    "type": "textbox",
+    "name": "event_id",
+    "label": "event_id",
+    "query": ".+",
+    "current": {
+     "text": ".+",
+     "value": ".+"
+    },
+    "options": [
+     {
+      "selected": true,
+      "text": ".+",
+      "value": ".+"
+     }
+    ],
+    "hide": 0
+   },
+   {
+    "type": "textbox",
+    "name": "session_id",
+    "label": "session_id",
+    "query": ".+",
+    "current": {
+     "text": ".+",
+     "value": ".+"
+    },
+    "options": [
+     {
+      "selected": true,
+      "text": ".+",
+      "value": ".+"
+     }
+    ],
+    "hide": 0
+   }
+  ]
+ },
+ "annotations": {
+  "list": []
+ },
+ "links": []
+}

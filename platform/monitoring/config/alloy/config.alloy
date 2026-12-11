@@ -1,0 +1,222 @@
+// Alloy(DaemonSet) 로그 수집 설정 — 노드마다 하나가 떠서 그 노드의 컨테이너 로그 파일(/var/log/pods)을 읽어 Loki 로 보낸다. (R4, R4_PLAN §4·§7·§15-2·§17)
+//
+// 흐름: discovery.kubernetes(이 노드의 Pod) → discovery.relabel(라벨 정리) → loki.source.file(파일 읽기)
+//        → loki.process(CRI 해석 → JSON/logfmt/접근 로그에서 level 추출 → 마스킹) → loki.write(Loki, 테넌트 pg)
+//
+// 라벨(인덱스)은 namespace, app, container, level 4개만이다. pod·node 와 job_id·event_id 같은 ID 는 라벨이 아니라
+//   structured metadata 로 저장해 인덱스가 불어나지 않게 한다(조회: | job_id="...").
+// level 값은 debug | info | warn | error | unknown 5종만 허용한다(보존 규칙 retention_stream 이 이 라벨을 쓴다).
+//
+// 검증: scripts/check-alloy.py 가 이 파일의 loki.process 구간을 Docker 의 Loki·Alloy 로 실제 실행해 확인한다(수집 부분은 클러스터에서만 가능).
+// 주의: "BEGIN/END discovery" 표시 사이는 쿠버네티스에서만 동작하는 부분이다. 검증 스크립트가 이 구간만 파일 읽기로 바꿔 끼운다.
+
+// --- BEGIN discovery ---
+discovery.kubernetes "pods" {
+	role = "pod"
+	// 이 노드의 Pod 만(API 서버 부담과 중복 수집을 줄인다). NODE_NAME 은 차트 값 extraEnv 의 fieldRef(spec.nodeName).
+	selectors {
+		role  = "pod"
+		field = "spec.nodeName=" + sys.env("NODE_NAME")
+	}
+}
+
+discovery.relabel "pods" {
+	targets = discovery.kubernetes.pods.targets
+
+	// 끝난 Pod 는 읽지 않는다(Succeeded/Failed 의 마지막 로그는 이미 읽혔다. 새 파일이 없다)
+	rule {
+		source_labels = ["__meta_kubernetes_pod_phase"]
+		regex         = "Pending|Unknown"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_namespace"]
+		target_label  = "namespace"
+	}
+	// app: 표준 라벨(app.kubernetes.io/name) 우선, 없으면 옛 라벨(app), 둘 다 없으면 컨테이너 이름이 된다(아래 규칙)
+	rule {
+		source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+		target_label  = "app"
+	}
+
+	rule {
+		source_labels = ["app", "__meta_kubernetes_pod_label_app"]
+		regex         = ";(.+)"
+		target_label  = "app"
+		replacement   = "$1"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_container_name"]
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["app", "container"]
+		regex         = ";(.+)"
+		target_label  = "app"
+		replacement   = "$1"
+	}
+	// pod·node 는 최종 라벨이 아니다: loki.process 가 structured metadata 로 옮기고 label_keep 이 라벨에서 뺀다
+	rule {
+		source_labels = ["__meta_kubernetes_pod_name"]
+		target_label  = "pod"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_node_name"]
+		target_label  = "node"
+	}
+	// 컨테이너 로그 파일: /var/log/pods/<namespace>_<pod>_<uid>/<container>/<재시작 횟수>.log
+	rule {
+		source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+		separator     = "/"
+		target_label  = "__path__"
+		replacement   = "/var/log/pods/*$1/*.log"
+	}
+}
+
+local.file_match "pods" {
+	path_targets = discovery.relabel.pods.output
+}
+
+loki.source.file "pods" {
+	targets    = local.file_match.pods.targets
+	forward_to = [loki.process.pods.receiver]
+	// tail_from_end 는 켜지 않는다(기본 false): 켜면 막 만들어진 Pod 의 첫 줄들을 놓친다. Alloy 가 재시작해도 이어 읽도록
+	// positions 파일을 저장 경로(--storage.path)에 두고, 차트 값에서 그 경로를 hostPath 로 영속화한다.
+}
+// --- END discovery ---
+
+loki.process "pods" {
+	forward_to = [loki.write.loki.receiver]
+
+	// 1) 컨테이너 런타임 형식(CRI)을 벗겨 시각·스트림·본문으로 나눈다
+	stage.cri { }
+
+	// 2) pod·node 이름은 structured metadata 로(라벨 아님). 처리 시작 시 추출값에는 라벨이 들어 있다
+	stage.structured_metadata {
+		values = {
+			pod  = "pod",
+			node = "node",
+		}
+	}
+
+	// 3-a) 앱 JSON 로그(app/jsonlog.py): 줄이 { 로 시작. level 과 추적용 ID 를 꺼낸다
+	stage.match {
+		selector = "{namespace=~\".+\"} |~ \"^\\\\{\""
+
+		stage.json {
+			expressions = {
+				level      = "level",
+				event      = "event",
+				job_id     = "job_id",
+				event_id   = "event_id",
+				session_id = "session_id",
+				command_id = "command_id",
+				machine_id = "machine_id",
+				request_id = "request_id",
+				service    = "service",
+				status     = "status",
+			}
+		}
+
+		stage.structured_metadata {
+			values = {
+				event      = "event",
+				job_id     = "job_id",
+				event_id   = "event_id",
+				session_id = "session_id",
+				command_id = "command_id",
+				machine_id = "machine_id",
+				request_id = "request_id",
+				service    = "service",
+			}
+		}
+	}
+
+	// 3-b) 플랫폼 logfmt 로그(Argo CD·ESO·Karpenter·KEDA 등): level=info 형태
+	stage.match {
+		selector = "{namespace=~\".+\"} !~ \"^\\\\{\" |~ \"level=\""
+
+		stage.logfmt {
+			mapping = {level = ""}
+		}
+	}
+
+	// 3-c) nginx 접근 로그(frontend): 상태 코드로 level 을 정한다. 5xx=error, 429=warn, 그 외 info (R4_PLAN §17-2)
+	stage.match {
+		selector = "{app=\"frontend\"} !~ \"^\\\\{\""
+
+		stage.regex {
+			expression = "\" (?P<http_status>[1-5][0-9]{2}) "
+		}
+
+		stage.template {
+			source   = "level"
+			template = "{{ if hasPrefix \"5\" .http_status }}error{{ else if eq .http_status \"429\" }}warn{{ else }}info{{ end }}"
+		}
+	}
+
+	// 4) level 정규화: 대소문자·동의어를 5종으로 모으고, 없거나 모르는 값은 unknown
+	stage.template {
+		source   = "level"
+		template = "{{ $l := ToLower (printf \"%v\" .Value) }}{{ if or (eq $l \"debug\") (eq $l \"trace\") (eq $l \"dbg\") }}debug{{ else if or (eq $l \"info\") (eq $l \"inf\") (eq $l \"notice\") }}info{{ else if or (eq $l \"warn\") (eq $l \"warning\") (eq $l \"wrn\") }}warn{{ else if or (eq $l \"error\") (eq $l \"err\") (eq $l \"fatal\") (eq $l \"critical\") (eq $l \"panic\") (eq $l \"exception\") }}error{{ else }}unknown{{ end }}"
+	}
+
+	stage.labels {
+		values = {level = ""}
+	}
+
+	// 5) 2차 마스킹(1차는 앱 포매터 app/jsonlog.py). 정규식이라 모르는 형태는 놓칠 수 있다 → 비밀을 로그에 넘기지 않는 것이 먼저다
+	// 주의: stage.replace 는 정규식 전체가 아니라 "캡처 그룹"만 replace 값으로 바꾼다($1 같은 되돌림 참조는 없다).
+	//   그래서 비밀 값 부분만 괄호로 묶는다(2026-12-11 Docker 시험에서 확인).
+	stage.replace {
+		expression = "(?i)(?:bearer|basic)\\s+([A-Za-z0-9._~+/=-]{8,})"
+		replace    = "[redacted]"
+	}
+
+	stage.replace {
+		expression = "\\b((?:AKIA|ASIA)[0-9A-Z]{16})\\b"
+		replace    = "[aws-key]"
+	}
+
+	stage.replace {
+		expression = "(?i)(?:x-amz-(?:signature|credential|security-token)|signature)=([^&\\s\"']+)"
+		replace    = "[redacted]"
+	}
+
+	stage.replace {
+		expression = "(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|x-device-key|device[_-]?key|access[_-]?key)\\s*[=:]\\s*(\"[^\"]*\"|'[^']*'|[^\\s,;&\"']+)"
+		replace    = "[redacted]"
+	}
+
+	stage.replace {
+		expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,})"
+		replace    = "[email]"
+	}
+
+	// 6) 라벨 정리: 허용 목록(namespace, app, container, level) 밖의 라벨(pod, node 등)은 남기지 않는다
+	stage.label_keep {
+		values = ["namespace", "app", "container", "level"]
+	}
+}
+
+loki.write "loki" {
+	endpoint {
+		url       = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+		tenant_id = "pg"
+
+		// 전송 묶음: 1초 또는 1MiB 가 차면 보낸다(Alloy 기본값. 업그레이드에서 기본값이 바뀌어도 같도록 명시)
+		batch_wait = "1s"
+		batch_size = "1MiB"
+
+		// 재시도: 0 = 무제한. Loki 가 잠시 죽어도 줄을 버리지 않고 기다린다(백오프 0.5초 ~ 5분).
+		// 한계(R4_PLAN §18): 오래 죽어 있으면 큐가 차 소스 읽기가 멈추고, 그동안 로그는 노드 파일에만 쌓이다 kubelet 로그 회전(컨테이너당 기본 10Mi×5)으로
+		//   사라질 수 있다. 큐는 메모리라 Alloy Pod·노드가 죽으면 전송 전 줄은 사라진다. 디스크 WAL(실험 기능)은 쓰지 않는다. "무손실"은 약속하지 않는다.
+		min_backoff_period  = "500ms"
+		max_backoff_period  = "5m"
+		max_backoff_retries = 0
+	}
+}

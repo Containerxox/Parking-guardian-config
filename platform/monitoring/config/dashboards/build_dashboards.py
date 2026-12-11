@@ -1,4 +1,4 @@
-"""Grafana 대시보드 JSON 9개를 만든다(Phase 1 용 3개 + Phase 2 용 4개 + R3 용 2개). 손으로 JSON 을 고치지 말고 이 파일을 고친 뒤 다시 실행한다.
+"""Grafana 대시보드 JSON 11개를 만든다(Phase 1 용 3개 + Phase 2 용 4개 + R3 용 3개 + R4 용 1개). 손으로 JSON 을 고치지 말고 이 파일을 고친 뒤 다시 실행한다.
 
     python build_dashboards.py          (이 폴더에서. 표준 라이브러리만 쓴다)
 
@@ -98,15 +98,24 @@ def text(md, x, y, w, h):
             "options": {"mode": "markdown", "content": md}}
 
 
-def dashboard(uid, title, panels, tags, refresh="15s", time_from="now-30m"):
+LOGS_UID = "pg4-logs"
+PROM = {"type": "prometheus", "uid": "prometheus"}
+LOKI = {"type": "loki", "uid": "loki"}
+
+
+def dashboard(uid, title, panels, tags, refresh="15s", time_from="now-30m", templating=None):
     for i, p in enumerate(panels, start=1):
         p["id"] = i
+    # 메트릭을 보다가 같은 시간 범위의 로그로 넘어가는 링크(R4). 로그 대시보드 자신에는 걸지 않는다
+    links = [] if uid == LOGS_UID else [{
+        "type": "link", "title": "Logs & Tracing", "icon": "doc", "tooltip": "같은 시간 범위의 로그와 job_id 추적",
+        "url": f"/d/{LOGS_UID}", "keepTime": True, "targetBlank": False, "asDropdown": False}]
     return {
         "uid": uid, "title": title, "tags": tags, "timezone": "Asia/Seoul", "editable": True,
         "graphTooltip": 1,  # 패널 사이 커서 공유: 같은 시각을 모든 패널에서 본다
         "refresh": refresh, "time": {"from": time_from, "to": "now"},
-        "schemaVersion": 39, "version": 1, "panels": panels, "templating": {"list": []},
-        "annotations": {"list": []},
+        "schemaVersion": 39, "version": 1, "panels": panels, "templating": {"list": templating or []},
+        "annotations": {"list": []}, "links": links,
     }
 
 
@@ -771,13 +780,114 @@ def gitops_secrets():
     return dashboard("pg3-gitops", "Parking Guardian / GitOps & Secrets (Argo CD·ESO)", P, ["parking-guardian", "phase2", "r3"], refresh="30s", time_from="now-3h")
 
 
+def loki_panel(title, targets, x, y, w, h, **kw):
+    """Loki(LogQL) 시계열 패널. panel() 로 같은 모양을 만들고 데이터소스만 Loki 로 바꾼다."""
+    p = panel(title, targets, x, y, w, h, **kw)
+    p["datasource"] = LOKI
+    for tg in p["targets"]:
+        tg["datasource"] = LOKI
+        tg["queryType"] = "range"
+    return p
+
+
+def logs_panel(title, expr, x, y, w, h, desc=""):
+    """Loki 로그 줄 목록 패널. 줄을 열면 structured metadata(job_id 등)가 필드로 보이고 job_id 는 데이터소스 derived field 로 이어진다."""
+    return {"type": "logs", "title": title, "description": desc, "gridPos": {"x": x, "y": y, "w": w, "h": h},
+            "datasource": LOKI,
+            "targets": [{"expr": expr, "refId": "A", "queryType": "range", "datasource": LOKI, "maxLines": 500}],
+            "options": {"showTime": True, "showLabels": False, "showCommonLabels": False, "wrapLogMessage": True,
+                        "prettifyLogMessage": False, "enableLogDetails": True, "dedupStrategy": "none", "sortOrder": "Descending"}}
+
+
+def prom_panel(title, targets, x, y, w, h, **kw):
+    p = panel(title, targets, x, y, w, h, **kw)
+    p["datasource"] = PROM
+    return p
+
+
+def textbox(name, label, default=".+"):
+    # 비워 두면(기본 .+) 해당 필드가 있는 모든 줄. 값을 넣으면 그 값만(정규식)
+    return {"type": "textbox", "name": name, "label": label, "query": default, "current": {"text": default, "value": default},
+            "options": [{"selected": True, "text": default, "value": default}], "hide": 0}
+
+
+def logs_tracing():
+    """Logs & Tracing (R4): 로그량·수준, 앱 수명주기 이벤트, job_id·event_id·session_id 추적, 쿠버네티스 이벤트, 플랫폼 오류, 수집 건강.
+    로그는 Loki(테넌트 pg), 수집 건강은 Prometheus. 지표 이름 중 loki_*/alloy_* 는 배포 후 실제 이름으로 확인한다(R4-5)."""
+    P = []
+    P.append(text(
+        "**Logs & Tracing** ① 로그량·수준 ② 앱 수명주기 이벤트 ③ **작업 추적**(job_id·event_id·session_id 를 위 변수에 넣는다) ④ 쿠버네티스 이벤트·플랫폼 오류 ⑤ 로그 수집 건강. "
+        "라벨(인덱스)은 namespace·app·container·level 뿐이고 ID 는 structured metadata 라 `| job_id=\"...\"` 로 거른다. 로그 줄을 펼쳐 job_id 옆 링크를 누르면 같은 작업의 전체 흐름으로 간다. "
+        "수집은 \"무손실 보장\"이 아니다(Pod·노드 급종료, Loki 장시간 장애 때 일부 유실 가능, ⑤ 에서 전송 실패를 본다).", 0, 0, 24, 3))
+
+    # ① 로그량·수준
+    P.append(loki_panel("① 로그 줄 수/초 (level 별)", [q('sum by (level)(rate({namespace=~".+"}[$__interval]))', "{{level}}")], 0, 3, 8, 8,
+                        unit="short", decimals=2, stack=True, color_by_name=True, legend_calcs=("mean", "max"),
+                        desc="level 은 debug|info|warn|error|unknown 5종. 급증하는 level 이 있으면 ② 로 내려가 원인 이벤트를 본다."))
+    P.append(loki_panel("① warn·error 줄 수 (앱·플랫폼별, 5분 증가)", [q('sum by (namespace, app)(count_over_time({level=~"warn|error"}[5m]))', "{{namespace}}/{{app}}")],
+                        8, 3, 8, 8, unit="short", decimals=0, stack=True, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+                        desc="어느 컴포넌트가 경고·오류를 내는지. 보존이 길다(Dev 14일/Prod 90일)."))
+    P.append(loki_panel("① 로그 바이트/초 (앱별)", [q('sum by (app)(bytes_rate({namespace=~".+"}[$__interval]))', "{{app}}")], 16, 3, 8, 8,
+                        unit="Bps", decimals=1, stack=True, color_by_name=True, legend_calcs=("mean", "max"),
+                        desc="저장·비용에 직결되는 양. 프로브 줄은 앱에서 제외했다(2xx healthz/readyz)."))
+
+    # ② 앱 수명주기
+    P.append(loki_panel("② 앱 수명주기 이벤트 (이벤트별, 5분 증가)", [q('sum by (event)(count_over_time({namespace="parking-guardian"} | event=~".+" [5m]))', "{{event}}")],
+                        0, 11, 12, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+                        desc="job_accepted → job_published → job_claimed → job_done|job_stale 가 정상 흐름. job_publish_failed·job_dead_lettered·inference_failed 는 이상. job_stale 은 순서 가드의 정상 처리(info)."))
+    P.append(loki_panel("② 비정상 이벤트 (5분 증가)", [q('sum by (event)(count_over_time({namespace="parking-guardian", level=~"warn|error"} | event=~".+" [5m]))', "{{event}}")],
+                        12, 11, 12, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+                        desc="warn·error 수준의 수명주기 이벤트만. 비어 있으면 정상."))
+    P.append(logs_panel("② warn·error 로그 (앱)", '{namespace="parking-guardian", level=~"warn|error"}', 0, 19, 24, 9,
+                        desc="예외는 error_type 과 스크러빙된 트레이스백(exc)이 함께 있다. 민감 정보는 앱·Alloy 두 단계에서 마스킹한다."))
+
+    # ③ 추적
+    P.append(text("**③ 작업 추적** 위쪽 변수에 job_id(또는 event_id, session_id)를 넣으면 해당 값의 로그만 시간순으로 본다. 기본값 `.+` 는 \"그 필드가 있는 모든 줄\"이다. "
+                  "흐름: 접수(job_accepted) → 발행(job_published) → 수신(job_claimed) → 판정(job_done|job_stale). 같은 event_id 가 두 번 보이면 중복 접수(duplicate_event).", 0, 28, 24, 2))
+    P.append(logs_panel("③ job_id 로 추적", '{namespace="parking-guardian"} | job_id=~"$job_id"', 0, 30, 12, 10, desc="한 작업의 접수→발행→수신→판정 전체."))
+    P.append(logs_panel("③ event_id 로 추적", '{namespace="parking-guardian"} | event_id=~"$event_id"', 12, 30, 12, 10, desc="같은 사진 이벤트의 재전송·중복 접수."))
+    P.append(logs_panel("③ session_id 로 추적 (seq 순서)", '{namespace="parking-guardian"} | session_id=~"$session_id" | line_format "seq={{.seq}} {{.event}} {{.msg}}"', 0, 40, 24, 8,
+                        desc="한 주차 세션의 이벤트 순서. stale 판정의 이유(늦게 도착한 오래된 seq)를 확인한다."))
+
+    # ④ 쿠버네티스 이벤트·플랫폼
+    P.append(logs_panel("④ 쿠버네티스 경고 이벤트", '{app="kubernetes-events", level="warn"}', 0, 48, 12, 9,
+                        desc="FailedScheduling, OOMKilled, 쿼터 부족 등. 클러스터에는 1시간만 남지만 여기에는 보존 기간 동안 남는다."))
+    P.append(logs_panel("④ 플랫폼 오류 로그 (Argo·ESO·Karpenter·KEDA·모니터링)", '{namespace=~"argocd|external-secrets|karpenter|keda|monitoring", level="error"}', 12, 48, 12, 9,
+                        desc="배포가 안 바뀌거나(Argo), 비밀을 못 읽거나(ESO), 노드가 안 늘 때(Karpenter) 원인 로그."))
+
+    # ⑤ 수집 건강 (Prometheus)
+    P.append(prom_panel("⑤ Alloy 전송 줄 수 / 버려진 줄 수 (초당)", [
+        q('sum(rate(loki_write_sent_entries_total[5m]))', "전송"),
+        q('sum(rate(loki_write_dropped_entries_total[5m]))', "버려짐"),
+    ], 0, 57, 8, 7, decimals=2, legend_calcs=("mean", "max"),
+        desc="버려짐이 0 보다 크면 로그가 유실되고 있다(재시도는 무제한이라 평소 0). 지표 이름은 배포 후 확인."))
+    P.append(prom_panel("⑤ Loki 수신 바이트/초, 활성 스트림 수", [
+        q('sum(rate(loki_distributor_bytes_received_total[5m]))', "수신 바이트/초"),
+        q('sum(loki_ingester_memory_streams)', "활성 스트림"),
+    ], 8, 57, 8, 7, decimals=1, legend_calcs=("mean", "max", "lastNotNull"),
+        desc="스트림 수는 라벨 조합 수(예상 50~100). 계속 늘면 라벨에 값이 계속 바뀌는 필드가 들어간 것이다."))
+    P.append(prom_panel("⑤ Loki·Alloy 메모리 (작업 집합)", [
+        q('max by (pod)(container_memory_working_set_bytes{namespace="monitoring", container=~"loki|alloy"})', "{{pod}}"),
+    ], 16, 57, 8, 7, unit="bytes", decimals=1, color_by_name=True, legend_calcs=("mean", "max", "lastNotNull"),
+        desc="Loki 상한 512Mi, Alloy 상한 256Mi. 상한에 가까우면 OOMKilled 위험."))
+    P.append(prom_panel("⑤ Loki PVC 사용률 (WAL·compactor)", [
+        q('max(kubelet_volume_stats_used_bytes{namespace="monitoring", persistentvolumeclaim=~"storage-loki-.*"}) / max(kubelet_volume_stats_capacity_bytes{namespace="monitoring", persistentvolumeclaim=~"storage-loki-.*"})', "사용률"),
+    ], 0, 64, 8, 6, unit="percentunit", decimals=1, legend_calcs=("max", "lastNotNull"), thresholds=[0.8],
+        desc="WAL 이 90% 를 넘으면 Loki 가 새 쓰기를 거부한다(R4_PLAN §17-5). 80% 선을 넘으면 용량을 키우는 것을 검토한다."))
+    P.append(prom_panel("⑤ Loki·Alloy 수집 대상 up", [
+        q('up{namespace="monitoring", pod=~"loki-.*|alloy-.*"}', "{{pod}}"),
+    ], 8, 64, 16, 6, decimals=0, legend_calcs=("lastNotNull",), desc="1=정상. 0 이거나 없으면 수집기·저장소가 내려간 것이다."))
+    tmpl = [textbox("job_id", "job_id"), textbox("event_id", "event_id"), textbox("session_id", "session_id")]
+    return dashboard(LOGS_UID, "Parking Guardian / Logs & Tracing", P, ["parking-guardian", "phase2", "r4"], refresh="30s", time_from="now-1h", templating=tmpl)
+
+
 if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     for name, build in (("phase-comparison", phase_comparison), ("resources", resources), ("inference", inference),
                         ("overview-phase2", overview_phase2), ("infrastructure-phase2", infrastructure_phase2),
                         ("pipeline-phase2", pipeline_phase2), ("ai-inference-phase2", ai_inference_e2e),
                         ("autoscaling-pipeline", autoscaling_pipeline), ("capacity-limits", capacity_limits),
-                        ("gitops-secrets", gitops_secrets)):
+                        ("gitops-secrets", gitops_secrets), ("logs-tracing", logs_tracing)):
         out = here / f"{name}.json"
         out.write_text(json.dumps(build(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print("wrote", out.name)

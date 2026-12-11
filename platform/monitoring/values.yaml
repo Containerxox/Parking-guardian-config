@@ -208,8 +208,33 @@ grafana:
         foldersFromFilesStructure: true
   resources:
     # Grafana 13 은 유휴 약 240Mi, 대시보드를 열면 더 쓴다. 256Mi 상한에서 접속할 때마다 OOMKilled 돼 port-forward 가 끊겼다(2026-10-28).
-    requests: { memory: 256Mi }
-    limits: { memory: 512Mi }
+    # 2026-12-11(R4): 24시간 피크가 399Mi(상한의 78%)까지 올랐고, Loki 데이터소스·Explore·로그 패널이 더해지면 더 오른다 → 384Mi / 768Mi (사용자 승인).
+    #   MNG 노드 실사용 37%, 요청 합 29%라 여유가 있다. 상향 뒤 로그 조회를 반복한 구간의 피크를 측정해 70% 를 넘으면 다시 본다.
+    requests: { memory: 384Mi }
+    limits: { memory: 768Mi }
+  # 로그 데이터소스(R4). Loki 는 auth_enabled 라 테넌트 헤더가 필요하다(테넌트 pg). 헤더 값은 비밀이 아니다(테넌트 이름).
+  #   Loki 는 외부에 노출되지 않으므로 Grafana 서버가 클러스터 안에서 직접 접근한다(access: proxy).
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.monitoring.svc.cluster.local:3100
+      isDefault: false
+      jsonData:
+        maxLines: 1000
+        timeout: 60
+        httpHeaderName1: X-Scope-OrgID
+        derivedFields:
+          # 로그 줄의 job_id 값에서 같은 job_id 의 전체 흐름을 보는 쿼리로 이동한다
+          - name: job_id
+            matcherType: label
+            matcherRegex: job_id
+            url: '{namespace="parking-guardian"} | job_id="${__value.raw}"'
+            datasourceUid: loki
+            urlDisplayLabel: 같은 작업의 로그
+      secureJsonData:
+        httpHeaderValue1: pg
   grafana.ini:
     analytics:
       check_for_updates: false

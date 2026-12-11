@@ -513,3 +513,145 @@ def test_podmonitor_file_rejects_non_podmonitor_kinds():
 def test_podmonitor_wrong_port_name_is_caught():
     probs, _ = cr.podmonitor_gitops_problems([_pm(port="http")], {})
     assert any("포트 이름" in p for p in probs)
+
+
+# --- R4 로깅 검사 -------------------------------------------------------------------------------------------------------
+import copy  # noqa: E402
+
+import yaml  # noqa: E402
+
+_REPO = SCRIPTS.parent
+
+
+def _loki():
+    common = yaml.safe_load((_REPO / "platform/loki/values.yaml").read_text(encoding="utf-8"))
+    per = {e: yaml.safe_load((_REPO / f"platform/loki/values-{e}.yaml").read_text(encoding="utf-8")) for e in ("dev", "prod")}
+    grafana = yaml.safe_load((_REPO / "platform/monitoring/values.yaml").read_text(encoding="utf-8"))
+    return common, per, grafana
+
+
+GOOD_ALLOY = '''
+loki.process "x" {
+  stage.labels {
+    values = { level = "" }
+  }
+  stage.label_keep {
+    values = ["namespace", "app", "container", "level"]
+  }
+}
+loki.write "loki" {
+  endpoint {
+    tenant_id           = "pg"
+    max_backoff_retries = 0
+  }
+}
+'''
+
+
+def test_logging_real_config_has_no_problems():
+    common, per, grafana = _loki()
+    for env in ("dev", "prod"):
+        assert cr.loki_config_problems(env, common, per[env], grafana) == []
+    for f in (_REPO / "platform/monitoring/config/alloy").glob("*.alloy"):
+        assert cr.alloy_config_problems(f.name, f.read_text(encoding="utf-8")) == []
+
+
+def test_alloy_good_sample_passes():
+    assert cr.alloy_config_problems("x", GOOD_ALLOY) == []
+
+
+def test_alloy_id_as_label_is_caught():
+    bad = GOOD_ALLOY.replace('values = { level = "" }', 'values = { level = "", job_id = "" }')
+    assert any("job_id" in p for p in cr.alloy_config_problems("x", bad))
+
+
+def test_alloy_label_keep_outside_allow_list_is_caught():
+    bad = GOOD_ALLOY.replace('"level"]', '"level", "pod"]')
+    assert any("허용 목록 밖" in p for p in cr.alloy_config_problems("x", bad))
+
+
+def test_alloy_missing_label_keep_is_caught():
+    bad = GOOD_ALLOY.replace("stage.label_keep", "stage.other")
+    assert any("label_keep" in p for p in cr.alloy_config_problems("x", bad))
+
+
+def test_alloy_wrong_tenant_is_caught():
+    assert any("tenant_id" in p for p in cr.alloy_config_problems("x", GOOD_ALLOY.replace('"pg"', '"other"')))
+
+
+def test_alloy_limited_retries_is_caught():
+    assert any("max_backoff_retries" in p for p in cr.alloy_config_problems("x", GOOD_ALLOY.replace("= 0", "= 10")))
+
+
+def test_alloy_experimental_wal_is_caught_but_comment_is_not():
+    with_wal = GOOD_ALLOY.replace("tenant_id", "wal {\n enabled = true\n }\n tenant_id")
+    assert any("wal" in p for p in cr.alloy_config_problems("x", with_wal))
+    assert cr.alloy_config_problems("x", GOOD_ALLOY + "\n// wal { 는 쓰지 않는다\n") == []
+
+
+@pytest.mark.parametrize("mutate,needle", [
+    (lambda c, p, g: c["loki"].__setitem__("auth_enabled", False), "auth_enabled"),
+    (lambda c, p, g: c["gateway"].__setitem__("enabled", True), "gateway"),
+    (lambda c, p, g: c["ingress"].__setitem__("enabled", True), "ingress"),
+    (lambda c, p, g: c["singleBinary"].__setitem__("service", {"type": "LoadBalancer"}), "ClusterIP"),
+    (lambda c, p, g: c["singleBinary"]["persistence"].__setitem__("whenDeleted", "Delete"), "Retain"),
+    (lambda c, p, g: c["loki"]["compactor"].__setitem__("retention_enabled", False), "retention_enabled"),
+    (lambda c, p, g: c["loki"]["limits_config"].__setitem__("discover_log_levels", True), "discover_log_levels"),
+    (lambda c, p, g: p["loki"]["limits_config"].__setitem__("retention_period", "24h"), "retention_period"),
+    (lambda c, p, g: p["loki"]["limits_config"]["retention_stream"][0].__setitem__("period", "24h"), "retention_stream"),
+    (lambda c, p, g: p["singleBinary"]["persistence"].__setitem__("size", "1Gi"), "PVC"),
+    (lambda c, p, g: p["loki"]["storage"]["bucketNames"].__setitem__("ruler", "pg-prod-loki-123456789012"), "버킷"),
+    (lambda c, p, g: g["grafana"]["resources"]["limits"].__setitem__("memory", "512Mi"), "Grafana 메모리"),
+    (lambda c, p, g: g["grafana"]["additionalDataSources"][0]["secureJsonData"].__setitem__("httpHeaderValue1", "x"), "테넌트"),
+])
+def test_loki_config_violations_are_caught(mutate, needle):
+    common, per, grafana = _loki()
+    common, p, grafana = copy.deepcopy(common), copy.deepcopy(per["dev"]), copy.deepcopy(grafana)
+    mutate(common, p, grafana)
+    probs = cr.loki_config_problems("dev", common, p, grafana)
+    assert any(needle in x for x in probs), probs
+
+
+def test_loki_bucket_placeholder_is_allowed_but_other_env_prefix_is_not():
+    common, per, grafana = _loki()
+    assert cr.loki_config_problems("dev", common, per["dev"], grafana) == []   # REPLACE_ME 또는 실제 계정 ID
+    p = copy.deepcopy(per["dev"])
+    for k in ("chunks", "ruler", "admin"):
+        p["loki"]["storage"]["bucketNames"][k] = "pg-prod-loki-123456789012"
+    assert any("버킷" in x for x in cr.loki_config_problems("dev", common, p, grafana))
+
+
+def test_loki_exposure_ingress_and_loadbalancer_are_caught():
+    ing = "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: x}\nspec:\n  rules:\n  - host: loki.example.com\n"
+    lb = "apiVersion: v1\nkind: Service\nmetadata: {name: loki}\nspec:\n  type: LoadBalancer\n"
+    ok_svc = "apiVersion: v1\nkind: Service\nmetadata: {name: loki}\nspec:\n  type: ClusterIP\n"
+    assert cr.loki_exposure_problems({"a.yaml": ing}) and cr.loki_exposure_problems({"b.yaml": lb})
+    assert cr.loki_exposure_problems({"c.yaml": ok_svc}) == []
+
+
+# --- export-loki-values.py ---------------------------------------------------------------------------------------------
+exl = _load("export_loki", "export-loki-values.py")
+
+
+def _tmp_values(tmp_path, env="dev"):
+    d = tmp_path / "platform" / "loki"
+    d.mkdir(parents=True)
+    f = d / f"values-{env}.yaml"
+    f.write_text((_REPO / "platform/loki" / f"values-{env}.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    return f
+
+
+def test_export_loki_values_replaces_only_three_bucket_lines(tmp_path):
+    f = _tmp_values(tmp_path)
+    before = f.read_text(encoding="utf-8")
+    assert exl.write_values("dev", "pg-dev-loki-123456789012", tmp_path) == 3
+    after = f.read_text(encoding="utf-8")
+    assert after.count("pg-dev-loki-123456789012") == 3
+    assert [l for l in before.splitlines() if "loki-" not in l] == [l for l in after.splitlines() if "loki-" not in l]
+
+
+@pytest.mark.parametrize("env,bucket", [("dev", "pg-prod-loki-123456789012"), ("dev", "pg-dev-loki-12345"), ("dev", "mybucket"), ("prod", "pg-dev-loki-123456789012")])
+def test_export_loki_values_rejects_wrong_names(tmp_path, env, bucket):
+    _tmp_values(tmp_path, env)
+    with pytest.raises(SystemExit):
+        exl.write_values(env, bucket, tmp_path)
