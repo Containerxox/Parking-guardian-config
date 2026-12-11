@@ -618,7 +618,7 @@ def check_env(env: str, show: bool) -> None:
         check(not pdbs, f"PDB 없음(Pod 1개라 드레인을 막지 않게) ({sorted(pdbs)})")
         check(all(v == "ScheduleAnyway" for v in spread.values()), f"AZ 분산은 '가능하면'(ScheduleAnyway) ({spread})")
         check(backend_cfg.get("SEED_DEMO_DATA") == "1", "SEED_DEMO_DATA=1")
-        check((so["minReplicaCount"], so["maxReplicaCount"]) == (0, 1), f"Worker KEDA 0~1 ({so['minReplicaCount']}~{so['maxReplicaCount']}) — 3 으로 올리는 것은 단계 2")
+        check((so["minReplicaCount"], so["maxReplicaCount"]) == (0, 3), f"Worker KEDA 0~3 ({so['minReplicaCount']}~{so['maxReplicaCount']})")
     else:
         check((hpa["minReplicas"], hpa["maxReplicas"]) == (2, 4), f"backend HPA 2~4 ({hpa['minReplicas']}~{hpa['maxReplicas']})")
         check(fe == 2, f"frontend replicas 2 ({fe})")
@@ -668,10 +668,13 @@ def check_env(env: str, show: bool) -> None:
     clash = [h["metadata"]["name"] for h in objs if h["kind"] == "HorizontalPodAutoscaler" and h["spec"]["scaleTargetRef"]["name"] in {s["spec"]["scaleTargetRef"]["name"] for s in sc}]
     check(not clash, f"KEDA 대상 Deployment 에 별도 HPA 가 없다(충돌) {clash}")
     print("[8] 노드 분리·Karpenter")
-    # 단계 1(Karpenter 먼저): 앱 배치 정책(nodeAffinity+toleration)은 단계 2 에서 바꾼다 → 이 시점에는 앱이 시스템 노드에 있어 배치 검사를 보류한다.
+    pp = placement_problems(objs)
+    for p in pp:
+        check(False, p)
+    check(not pp, "모든 Pod(Deployment, Job)가 자기 NodePool 로만 가고(nodeAffinity) taint 를 통과(toleration)한다: inference-worker → inference, 나머지 → general")
     worker_spec = idx[("Deployment", "inference-worker")]["spec"]
     worker_cpu = k8s_quantity_to_cpu(worker_spec["template"]["spec"]["containers"][0]["resources"]["requests"]["cpu"])
-    kp = karpenter_problems(env, prefix, so["maxReplicaCount"], worker_cpu, {"maxSurge": 1, "maxUnavailable": 0}, objs)  # 단계 1: Worker 롤링 전략은 단계 2 에서 바꾼다(검사 보류)
+    kp = karpenter_problems(env, prefix, so["maxReplicaCount"], worker_cpu, worker_spec["strategy"]["rollingUpdate"], objs)
     for p in kp:
         check(False, p)
     check(not kp, f"Karpenter 설정이 설계와 같다(탐색 태그·프로파일 {prefix}, AMI 고정, On-Demand, Inference 단일 유형, 한도 >= KEDA max + surge, WhenEmpty)")
