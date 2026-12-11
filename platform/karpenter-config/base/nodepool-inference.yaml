@@ -1,0 +1,57 @@
+# Inference NodePool: 판정 Worker 전용. 큐가 쌓이면 KEDA 가 Worker Pod 를 늘리고, Pending 이 된 Pod 를 보고 Karpenter 가 노드를 만든다.
+#
+# --- 설계값과 이유 --------------------------------------------------------------------------------------------------------------
+# 인스턴스: m7i-flex.large 하나로 고정. 이유: (1) 기준값 v1 이 같은 유형이라 R6 의 PyTorch 재측정·ONNX 비교가 같은 조건이 된다.
+#   (2) 계정이 Free plan 이라 무료 적격 유형만 쓴다(m7i-flex.large 는 적격, 2 vCPU / 8 GiB). On-Demand 만(Spot 없음, 결정 D).
+# 한도(limits): 노드 4대 / CPU 8 / 메모리 32Gi. **KEDA maxReplicaCount 3 + 롤링 maxSurge 1 = 최대 Pod 4개 = 노드 4대**(Worker 요청 CPU 1000m 라 2 vCPU 노드에 1개씩).
+#   cpu·memory 는 nodes 와 같은 상한을 이중으로 표현한 것: m7i-flex.large 4대 = 8 vCPU / 32 GiB. 어느 하나라도 넘으면 새 노드를 만들지 않는다.
+#   한도에 닿으면 남는 Pod 는 Pending 으로 남고(작업은 큐에 있으니 유실 없음) NodeClaim 이벤트에 한도 초과가 기록된다(V3 시험).
+#   계정 vCPU 한도(Running On-Demand Standard 16, 2026-12-11 확인)도 본다: 시스템 MNG 2대(4) + General 최대 2대(4) + Inference 최대 4대(8) = 16 = 한도와 같다. 여유 0 이다.
+# 배치 분리: taint pg/pool=inference:NoSchedule + 라벨 pg/pool=inference. Worker 만 toleration·nodeAffinity 로 들어온다(inference-worker-deployment.yaml).
+#   DaemonSet(aws-node, kube-proxy, eks-pod-identity-agent, ebs-csi-node, node-exporter)은 전부 모든 taint 를 허용(tolerations: Exists)하므로 이 노드에도 놓인다 — 노드에 필요하다.
+#   이후 추가하는 DaemonSet(예: Alloy)은 같은 toleration 을 달아야 이 노드에서 로그·지표가 빠지지 않는다.
+# 축소: consolidationPolicy WhenEmpty, consolidateAfter 60초. "Worker 가 없는 노드" 만 60초 뒤 지운다. Worker 가 있는 노드는 옮기지 않는다
+#   (옮기면 처리 중인 작업이 끊기고 모델을 다시 올려야 한다). Worker 수를 줄이는 것은 KEDA 의 몫이다(cooldown 300초).
+#   budgets: Empty 사유는 한꺼번에 지울 수 있게(100%, 빈 노드라 지워도 영향이 없다). 그 밖의 사유(Drifted 등)는 한 번에 1대.
+# expireAfter 720h: 노드 수명 30일(기본값). dev 에서는 사실상 만료되기 전에 정리된다.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: inference
+spec:
+  template:
+    metadata:
+      labels:
+        pg/pool: inference
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+      taints:
+        - key: pg/pool
+          value: inference
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["m7i-flex.large"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+      expireAfter: 720h
+  limits:
+    cpu: "8"
+    memory: 32Gi
+    nodes: "4"
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 60s
+    budgets:
+      - nodes: "100%"
+        reasons: ["Empty"]
+      - nodes: "1"
+        reasons: ["Drifted"]

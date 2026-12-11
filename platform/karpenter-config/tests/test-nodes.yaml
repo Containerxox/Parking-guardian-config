@@ -1,0 +1,73 @@
+# Karpenter 노드 생성·합류 검증용 테스트 Pod (R2 단계 1). **Argo CD 가 배포하지 않는다**(overlays 밖). 사람이 kubectl 로 적용하고, 확인 뒤 지운다.
+#   kubectl apply -f platform/karpenter-config/tests/test-nodes.yaml
+#   ... 확인 (README.md 의 "단계별 배포 절차" 2단계) ...
+#   kubectl delete -f platform/karpenter-config/tests/test-nodes.yaml     # Pod 를 지우면 노드는 consolidateAfter 뒤 자동 정리된다
+# 하는 일: 앱과 같은 nodeAffinity + toleration 쌍으로 각 NodePool 에 Pod 를 하나씩 놓아 본다(= 앱 배치 정책을 바꾸기 전에 노드 생성·합류만 따로 검증).
+#   pause 컨테이너라 아무 일도 하지 않는다. 요청은 실제 워크로드와 비슷하게 잡았다(inference: Worker 와 같은 1000m/1.5Gi → 노드 1대에 1개).
+#   AWS 권한이 필요 없다(Pod Identity 연결 없음).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: karpenter-test
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-general
+  namespace: karpenter-test
+  labels:
+    app.kubernetes.io/name: karpenter-test
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 5
+  tolerations:
+    - key: pg/pool
+      operator: Equal
+      value: general
+      effect: NoSchedule
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: pg/pool
+                operator: In
+                values: [general]
+  containers:
+    - name: pause
+      image: registry.k8s.io/pause:3.10
+      resources:
+        requests:
+          cpu: 200m
+          memory: 256Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-inference
+  namespace: karpenter-test
+  labels:
+    app.kubernetes.io/name: karpenter-test
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 5
+  tolerations:
+    - key: pg/pool
+      operator: Equal
+      value: inference
+      effect: NoSchedule
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: pg/pool
+                operator: In
+                values: [inference]
+  containers:
+    - name: pause
+      image: registry.k8s.io/pause:3.10
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 1536Mi

@@ -19,6 +19,8 @@ prod 는 인프라를 아직 만들지 않아 overlays/prod/env/config.env 가 �
   6. Probe, 종료 순서, nginx(Vite 경로 /assets/), Ingress 값
   7. Argo CD 앱: 경로 존재, 환경 일치, inference-worker replicas 를 Argo 가 되돌리지 않음, KEDA 와 HPA 충돌 없음
   8. 저장소 전체 비밀 스캔(공개 저장소이므로): 키, 토큰, 비밀번호, Webhook URL
+  9. 노드 분리(R2): 모든 Pod 가 NodePool 라벨 pg/pool 로 가는 nodeAffinity + 같은 값의 toleration 을 가짐(inference-worker 는 inference, 나머지는 general),
+     Karpenter 설정(EC2NodeClass 이름·탐색 태그 pg-<환경>, NodePool 2개의 taint·라벨·인스턴스 유형·On-Demand), 한도 >= KEDA max + 롤링 surge, Worker 롤링 surge 1
 """
 from __future__ import annotations
 
@@ -242,7 +244,7 @@ def argocd_problems(env: str) -> list[str]:
             for vf in s.get("helm", {}).get("valueFiles", []):
                 if vf.startswith("$values/") and not (REPO / vf.removeprefix("$values/")).is_file():
                     problems.append(f"{f.name}: valueFile {vf} 가 저장소에 없다")
-    expected = {"platform", "keda", "monitoring", "monitoring-config", "parking-guardian"}
+    expected = {"platform", "keda", "karpenter", "karpenter-config", "monitoring", "monitoring-config", "parking-guardian"}
     if set(apps) != expected:
         problems.append(f"Application 목록이 {sorted(expected)} 와 다르다: {sorted(apps)}")
     pg = apps.get("parking-guardian")
@@ -254,9 +256,241 @@ def argocd_problems(env: str) -> list[str]:
             problems.append("inference-worker Deployment 의 /spec/replicas 를 ignoreDifferences 로 무시하지 않는다(Argo 가 KEDA 가 정한 개수를 0 으로 되돌린다)")
         if "RespectIgnoreDifferences=true" not in pg["spec"]["syncPolicy"].get("syncOptions", []):
             problems.append("syncOptions 에 RespectIgnoreDifferences=true 가 없다(ignoreDifferences 가 sync 에는 적용되지 않는다)")
+    kc = apps.get("karpenter-config")
+    if kc and kc["spec"]["source"]["path"] != f"platform/karpenter-config/overlays/{env}":
+        problems.append(f"karpenter-config 앱이 overlays/{env} 를 가리키지 않는다")
+    kp = apps.get("karpenter")
+    if kp:
+        src = kp["spec"]["sources"][0]
+        params = {p["name"]: p["value"] for p in src.get("helm", {}).get("parameters", [])}
+        if params.get("settings.clusterName") != f"pg-{env}":
+            problems.append(f"karpenter 앱의 settings.clusterName 이 pg-{env} 가 아니다: {params.get('settings.clusterName')}")
+        if src.get("targetRevision") != KARPENTER_CHART_VERSION:
+            problems.append(f"karpenter 차트 버전이 {KARPENTER_CHART_VERSION} 로 고정돼 있지 않다: {src.get('targetRevision')}")
+        if src.get("repoURL", "").startswith("oci://"):
+            problems.append("karpenter repoURL 에 oci:// 를 쓰지 않는다(Argo CD 는 프로토콜을 빼고 적는다)")
+        if "ServerSideApply=true" not in kp["spec"]["syncPolicy"].get("syncOptions", []):
+            problems.append("karpenter 앱에 ServerSideApply=true 가 없다(CRD 가 커서 client-side apply 한도를 넘을 수 있다)")
+        values = (REPO / "platform" / "karpenter" / "values.yaml").read_text(encoding="utf-8")
+        live = "\n".join(l for l in values.splitlines() if not l.strip().startswith("#"))
+        if "interruptionQueue" in live:
+            problems.append("platform/karpenter/values.yaml 이 interruptionQueue 를 설정한다(만들지 않기로 한 결정 Q5)")
     mc = apps.get("monitoring-config")
     if mc and mc["spec"]["source"]["path"] != f"platform/monitoring/overlays/{env}":
         problems.append(f"monitoring-config 앱이 overlays/{env} 를 가리키지 않는다")
+    return problems
+
+
+# --- 노드 분리·Karpenter (R2) ---------------------------------------------------------------------------------------------
+# 지금 허용하는 인스턴스 유형은 m7i-flex.large 하나다(결정 R-020 개정 2026-12-11: R6 비교 전에는 유형을 바꾸지 않는다). 새 유형을 허용하려면 여기에 vCPU 와 allocatable 을 추가한다.
+VCPU = {"m7i-flex.large": 2}
+ALLOCATABLE = {"m7i-flex.large": (1.93, 7.0)}   # 노드 allocatable (CPU 코어, 메모리 GiB). 2026-12-11 kubectl get nodes 실측
+DAEMONSET_OVERHEAD = (0.2, 0.15)                 # 노드마다 DaemonSet 이 요청하는 합(CPU 코어, 메모리 GiB). 실측: aws-node 25m + kube-proxy 100m + ebs-csi-node 10m 등, 메모리 약 72Mi 에 여유
+POOL_OF = {"inference-worker": "inference"}                          # 그 밖의 Pod 는 general
+KARPENTER_CHART_VERSION = "1.15.4"
+
+
+def pod_templates(objs: list[dict]) -> list[tuple[str, dict]]:
+    """(이름, Pod spec) 목록. Deployment 와 Job 의 template 을 본다."""
+    found = []
+    for o in objs:
+        if o["kind"] in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+            found.append((f"{o['kind']}/{o['metadata']['name']}", o["spec"]["template"]["spec"]))
+    return found
+
+
+def pool_of_workload(name: str) -> str:
+    return POOL_OF.get(name.split("/", 1)[1], "general")
+
+
+def placement_problems(objs: list[dict]) -> list[str]:
+    """모든 Pod 가 자기 NodePool 로만 가고(nodeAffinity 필수), 그 노드의 taint 를 통과(toleration)하는지. 쌍 중 하나만 있으면 시스템 노드에 놓이거나 어디에도 못 놓인다."""
+    problems = []
+    for name, spec in pod_templates(objs):
+        pool = pool_of_workload(name)
+        terms = (spec.get("affinity", {}).get("nodeAffinity", {}).get("requiredDuringSchedulingIgnoredDuringExecution", {}).get("nodeSelectorTerms") or [])
+        values = {
+            v
+            for term in terms
+            for expr in term.get("matchExpressions", [])
+            if expr.get("key") == "pg/pool" and expr.get("operator") == "In"
+            for v in expr.get("values", [])
+        }
+        if values != {pool}:
+            problems.append(f"{name}: nodeAffinity(pg/pool In [{pool}])가 없거나 값이 다르다 ({sorted(values)})")
+        tolerated = [
+            t for t in spec.get("tolerations", [])
+            if t.get("key") == "pg/pool" and t.get("operator") == "Equal" and t.get("value") == pool and t.get("effect") == "NoSchedule"
+        ]
+        if not tolerated:
+            problems.append(f"{name}: toleration(pg/pool={pool}:NoSchedule)이 없다")
+        # key 없는 Exists 는 "모든 taint" 를 통과시킨다. 단 effect 가 NoExecute 뿐인 것(EKS 애드온 기본값)은 NoSchedule taint 를 통과시키지 못해 해당하지 않는다.
+        extra = [t for t in spec.get("tolerations", []) if t.get("operator") == "Exists" and not t.get("key") and t.get("effect") in (None, "NoSchedule")]
+        if extra:
+            problems.append(f"{name}: 모든 taint 를 통과시키는 toleration(operator: Exists)이 있다 — 분리가 깨진다")
+    return problems
+
+
+def k8s_quantity_to_cpu(value) -> float:
+    s = str(value)
+    return float(s[:-1]) / 1000 if s.endswith("m") else float(s)
+
+
+def quantity_to_gib(value) -> float:
+    s = str(value)
+    for unit, factor in (("Gi", 1.0), ("Mi", 1 / 1024), ("Ki", 1 / 1024 / 1024)):
+        if s.endswith(unit):
+            return float(s[: -len(unit)]) * factor
+    return float(s) / 1024 ** 3
+
+
+def surge_of(deployment: dict, replicas: int) -> int:
+    value = deployment["spec"].get("strategy", {}).get("rollingUpdate", {}).get("maxSurge", "25%")
+    if isinstance(value, str) and value.endswith("%"):
+        return -(-replicas * int(value[:-1]) // 100)   # 올림
+    return int(value)
+
+
+def general_demand(objs: list[dict]) -> tuple[float, float, list[str]]:
+    """General NodePool 로 가는 Pod 의 최대 요청(CPU 코어, 메모리 GiB): HPA 최대(없으면 replicas) + 롤링 surge, 마이그레이션 Job 1개. 상세 줄도 돌려준다."""
+    hpa_max = {h["spec"]["scaleTargetRef"]["name"]: h["spec"]["maxReplicas"] for h in objs if h["kind"] == "HorizontalPodAutoscaler"}
+    cpu = mem = 0.0
+    lines = []
+    for o in objs:
+        if o["kind"] not in ("Deployment", "Job") or pool_of_workload(f"{o['kind']}/{o['metadata']['name']}") != "general":
+            continue
+        name = o["metadata"]["name"]
+        req = {}
+        for c in o["spec"]["template"]["spec"]["containers"]:
+            for k, v in c.get("resources", {}).get("requests", {}).items():
+                req[k] = req.get(k, 0.0) + k_cpu_or_mem(k, v)
+        if o["kind"] == "Job":
+            pods = 1
+        else:
+            base = hpa_max.get(name, o["spec"].get("replicas", 1))
+            pods = base + surge_of(o, base)
+        cpu += pods * req.get("cpu", 0.0)
+        mem += pods * req.get("memory", 0.0)
+        lines.append(f"{name} {pods}개 × {req.get('cpu', 0.0):.2f}코어/{req.get('memory', 0.0):.2f}Gi")
+    return cpu, mem, lines
+
+
+def k_cpu_or_mem(key: str, value) -> float:
+    return k8s_quantity_to_cpu(value) if key == "cpu" else quantity_to_gib(value)
+
+
+def general_capacity_problems(objs: list[dict], pool: dict) -> list[str]:
+    """General 앱의 최대 요청(롤링 surge 포함)이 NodePool 한도 안(노드 수 × (allocatable − DaemonSet))에 들어가는지."""
+    reqs = {r["key"]: r["values"] for r in pool["spec"]["template"]["spec"]["requirements"]}
+    itype = reqs["node.kubernetes.io/instance-type"][0]
+    nodes = int(pool["spec"]["limits"]["nodes"])
+    alloc_cpu, alloc_mem = ALLOCATABLE[itype]
+    cap_cpu = nodes * (alloc_cpu - DAEMONSET_OVERHEAD[0])
+    cap_mem = nodes * (alloc_mem - DAEMONSET_OVERHEAD[1])
+    cpu, mem, _ = general_demand(objs)
+    problems = []
+    if cpu > cap_cpu:
+        problems.append(f"General 최대 요청 CPU {cpu:.2f}코어 > 한도 안 수용량 {cap_cpu:.2f}코어(노드 {nodes}대)")
+    if mem > cap_mem:
+        problems.append(f"General 최대 요청 메모리 {mem:.2f}Gi > 한도 안 수용량 {cap_mem:.2f}Gi(노드 {nodes}대)")
+    return problems
+
+
+def test_pod_problems() -> list[str]:
+    """platform/karpenter-config/tests/test-nodes.yaml: 단계 1 검증용 Pod 가 실제 앱과 같은 nodeAffinity+toleration 쌍으로 각 NodePool 을 겨냥하는지(오타로 노드가 안 생기는 것을 막는다)."""
+    f = REPO / "platform" / "karpenter-config" / "tests" / "test-nodes.yaml"
+    if not f.is_file():
+        return [f"{f.relative_to(REPO)} 가 없다"]
+    pods = [d for d in yaml.safe_load_all(f.read_text(encoding="utf-8")) if d and d["kind"] == "Pod"]
+    wrapped = [{"kind": "Deployment", "metadata": {"name": p["metadata"]["name"]}, "spec": {"template": {"spec": p["spec"]}}} for p in pods]
+    problems = []
+    for w in wrapped:
+        expected = "inference" if w["metadata"]["name"].endswith("inference") else "general"
+        POOL_OF[w["metadata"]["name"]] = expected   # 이름 규칙: test-<풀>
+        problems += placement_problems([w])
+    if {p["metadata"]["name"] for p in pods} != {"test-general", "test-inference"}:
+        problems.append("test-nodes.yaml 에 test-general, test-inference Pod 가 하나씩 있어야 한다")
+    return problems
+
+
+def render_karpenter_config(env: str) -> tuple[list[dict], str]:
+    kubectl = shutil.which("kubectl")
+    result = subprocess.run([kubectl, "kustomize", str(REPO / "platform" / "karpenter-config" / "overlays" / env)], capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        return [], result.stderr.strip()[:800]
+    return [d for d in yaml.safe_load_all(result.stdout) if d], result.stdout
+
+
+def karpenter_problems(env: str, prefix: str, keda_max: int, worker_cpu: float, strategy: dict, app_objs: list[dict] | None = None) -> list[str]:
+    """Karpenter 설정이 설계와 같은지: 환경 값, 분리, 인스턴스 유형, 한도(= 최대 Worker + surge)."""
+    problems = []
+    objs, text = render_karpenter_config(env)
+    if not objs:
+        return [f"karpenter-config overlays/{env} 렌더링 실패: {text}"]
+    if "unset-cluster" in text:
+        problems.append("렌더링 결과에 unset-cluster 가 남았다(overlay 가 덮어쓰지 못했다)")
+    by_kind = {}
+    for o in objs:
+        by_kind.setdefault(o["kind"], {})[o["metadata"]["name"]] = o
+    nodeclass = by_kind.get("EC2NodeClass", {}).get("default")
+    pools = by_kind.get("NodePool", {})
+    if not nodeclass:
+        return problems + ["EC2NodeClass default 가 없다"]
+    spec = nodeclass["spec"]
+    if spec.get("instanceProfile") != f"{prefix}-karpenter-node" or "role" in spec:
+        problems.append(f"EC2NodeClass 는 instanceProfile={prefix}-karpenter-node 만 써야 한다(role 과 동시에 쓸 수 없다): {spec.get('instanceProfile')}")
+    for key in ("subnetSelectorTerms", "securityGroupSelectorTerms"):
+        tags = [t.get("tags", {}).get("karpenter.sh/discovery") for t in spec.get(key, [])]
+        if tags != [prefix]:
+            problems.append(f"EC2NodeClass {key} 의 탐색 태그가 {prefix} 가 아니다: {tags}")
+    alias = [a.get("alias", "") for a in spec.get("amiSelectorTerms", [])]
+    if len(alias) != 1 or not re.fullmatch(r"al2023@v\d{8}", alias[0]):
+        problems.append(f"AMI 가 al2023@v<날짜> 로 고정돼 있지 않다(latest 는 drift 로 Worker 노드를 예고 없이 교체한다): {alias}")
+    meta = spec.get("metadataOptions", {})
+    if meta.get("httpTokens") != "required":
+        problems.append("IMDSv2(httpTokens: required)가 아니다")
+    if set(pools) != {"general", "inference"}:
+        return problems + [f"NodePool 은 general, inference 두 개여야 한다: {sorted(pools)}"]
+    for name, pool in pools.items():
+        tpl = pool["spec"]["template"]
+        taints = [(t["key"], t["value"], t["effect"]) for t in tpl["spec"].get("taints", [])]
+        if taints != [("pg/pool", name, "NoSchedule")]:
+            problems.append(f"NodePool {name}: taint 가 pg/pool={name}:NoSchedule 하나가 아니다 {taints}")
+        if tpl.get("metadata", {}).get("labels", {}).get("pg/pool") != name:
+            problems.append(f"NodePool {name}: 라벨 pg/pool={name} 이 없다")
+        reqs = {r["key"]: r["values"] for r in tpl["spec"]["requirements"]}
+        if reqs.get("karpenter.sh/capacity-type") != ["on-demand"]:
+            problems.append(f"NodePool {name}: On-Demand 만 허용해야 한다(Spot 없음, 결정 D): {reqs.get('karpenter.sh/capacity-type')}")
+        types = reqs.get("node.kubernetes.io/instance-type", [])
+        unknown = [x for x in types if x not in VCPU]
+        if not types or unknown:
+            problems.append(f"NodePool {name}: 허용 유형이 비었거나 Free plan 적격 목록 밖이다: {types} (모르는 유형 {unknown})")
+        if tpl["spec"]["nodeClassRef"]["name"] != "default":
+            problems.append(f"NodePool {name}: nodeClassRef 가 default 가 아니다")
+        limits = pool["spec"].get("limits", {})
+        if not {"cpu", "memory", "nodes"} <= set(limits):
+            problems.append(f"NodePool {name}: limits 에 cpu·memory·nodes 가 모두 있어야 한다: {limits}")
+        elif types and not unknown:
+            max_nodes = int(limits["nodes"])
+            if k8s_quantity_to_cpu(limits["cpu"]) < max_nodes * max(VCPU[x] for x in types):
+                problems.append(f"NodePool {name}: limits.cpu({limits['cpu']}) 가 nodes({max_nodes}) × vCPU 보다 작다 — nodes 한도에 닿기 전에 cpu 가 먼저 막는다")
+    inf = pools["inference"]
+    inf_types = [r["values"] for r in inf["spec"]["template"]["spec"]["requirements"] if r["key"] == "node.kubernetes.io/instance-type"][0]
+    if len(inf_types) != 1:
+        problems.append(f"Inference NodePool 은 인스턴스 유형 하나로 고정해야 한다(PyTorch/ONNX 공정 비교): {inf_types}")
+    surge = int(strategy.get("maxSurge", 0))
+    if surge < 1 or int(strategy.get("maxUnavailable", 1)) != 0:
+        problems.append(f"Worker 롤링이 maxSurge>=1 / maxUnavailable=0 이 아니다(공백 없는 롤링): {strategy}")
+    need_nodes = keda_max + surge
+    # 노드 1대에 Worker 2개가 들어가려면 요청 2개 + kubelet 예약·DaemonSet 요청(실측 약 0.3코어)이 vCPU 안에 들어와야 한다. 아니면 Pod 1개 = 노드 1대.
+    one_per_node = worker_cpu * 2 > VCPU[inf_types[0]] - 0.3
+    if one_per_node and int(inf["spec"]["limits"]["nodes"]) < need_nodes:
+        problems.append(f"Inference limits.nodes({inf['spec']['limits']['nodes']}) < KEDA max({keda_max}) + surge({surge}) — 최대 규모에서 롤링이 Pending 에서 멈춘다")
+    if app_objs is not None:
+        problems += general_capacity_problems(app_objs, pools["general"])
+    disr = inf["spec"]["disruption"]
+    if disr.get("consolidationPolicy") != "WhenEmpty":
+        problems.append("Inference NodePool 은 WhenEmpty 여야 한다(Worker 가 있는 노드를 옮기면 처리 중인 작업이 끊긴다)")
     return problems
 
 
@@ -384,7 +618,7 @@ def check_env(env: str, show: bool) -> None:
         check(not pdbs, f"PDB 없음(Pod 1개라 드레인을 막지 않게) ({sorted(pdbs)})")
         check(all(v == "ScheduleAnyway" for v in spread.values()), f"AZ 분산은 '가능하면'(ScheduleAnyway) ({spread})")
         check(backend_cfg.get("SEED_DEMO_DATA") == "1", "SEED_DEMO_DATA=1")
-        check((so["minReplicaCount"], so["maxReplicaCount"]) == (0, 1), f"Worker KEDA 0~1 ({so['minReplicaCount']}~{so['maxReplicaCount']})")
+        check((so["minReplicaCount"], so["maxReplicaCount"]) == (0, 1), f"Worker KEDA 0~1 ({so['minReplicaCount']}~{so['maxReplicaCount']}) — 3 으로 올리는 것은 단계 2")
     else:
         check((hpa["minReplicas"], hpa["maxReplicas"]) == (2, 4), f"backend HPA 2~4 ({hpa['minReplicas']}~{hpa['maxReplicas']})")
         check(fe == 2, f"frontend replicas 2 ({fe})")
@@ -433,6 +667,20 @@ def check_env(env: str, show: bool) -> None:
     sc = [o for o in objs if o["kind"] == "ScaledObject"]
     clash = [h["metadata"]["name"] for h in objs if h["kind"] == "HorizontalPodAutoscaler" and h["spec"]["scaleTargetRef"]["name"] in {s["spec"]["scaleTargetRef"]["name"] for s in sc}]
     check(not clash, f"KEDA 대상 Deployment 에 별도 HPA 가 없다(충돌) {clash}")
+    print("[8] 노드 분리·Karpenter")
+    # 단계 1(Karpenter 먼저): 앱 배치 정책(nodeAffinity+toleration)은 단계 2 에서 바꾼다 → 이 시점에는 앱이 시스템 노드에 있어 배치 검사를 보류한다.
+    worker_spec = idx[("Deployment", "inference-worker")]["spec"]
+    worker_cpu = k8s_quantity_to_cpu(worker_spec["template"]["spec"]["containers"][0]["resources"]["requests"]["cpu"])
+    kp = karpenter_problems(env, prefix, so["maxReplicaCount"], worker_cpu, {"maxSurge": 1, "maxUnavailable": 0}, objs)  # 단계 1: Worker 롤링 전략은 단계 2 에서 바꾼다(검사 보류)
+    for p in kp:
+        check(False, p)
+    check(not kp, f"Karpenter 설정이 설계와 같다(탐색 태그·프로파일 {prefix}, AMI 고정, On-Demand, Inference 단일 유형, 한도 >= KEDA max + surge, WhenEmpty)")
+    tp = test_pod_problems()
+    for p in tp:
+        check(False, p)
+    check(not tp, "단계 1 검증용 테스트 Pod(tests/test-nodes.yaml)가 각 NodePool 을 정확히 겨냥한다")
+    so_params = so["triggers"][0]["metadata"]
+    check(so_params.get("scaleOnInFlight") == "true", f"KEDA scaleOnInFlight 가 명시적으로 true 다({so_params.get('scaleOnInFlight')})")
     accounts = set(re.findall(r"\b\d{12}\b", text))
     check(len(accounts) <= 1, f"렌더링 결과의 12자리 계정 ID 가 한 종류뿐이다({len(accounts)}종류) — 다른 계정 값이 섞이지 않았다")
 

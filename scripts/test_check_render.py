@@ -292,3 +292,135 @@ def test_dropping_the_worker_replicas_ignore_rule_is_caught(tmp_path, monkeypatc
     f = repo / "argocd" / "envs" / "dev" / "apps" / "parking-guardian.yaml"
     f.write_text(f.read_text(encoding="utf-8").replace("/spec/replicas", "/spec/other"), encoding="utf-8")
     assert any("replicas" in p for p in cr.argocd_problems("dev"))
+
+
+# --- 노드 분리·Karpenter (R2) ---------------------------------------------------------------------------------------------
+def placed(name, pool, kind="Deployment", affinity=True, toleration=True, wildcard=False):
+    spec = {}
+    if affinity:
+        spec["affinity"] = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+            {"matchExpressions": [{"key": "pg/pool", "operator": "In", "values": [pool]}]}]}}}
+    tols = []
+    if toleration:
+        tols.append({"key": "pg/pool", "operator": "Equal", "value": pool, "effect": "NoSchedule"})
+    if wildcard:
+        tols.append({"operator": "Exists"})
+    spec["tolerations"] = tols
+    return {"kind": kind, "metadata": {"name": name}, "spec": {"template": {"spec": spec}}}
+
+
+def test_placement_accepts_each_workload_on_its_own_pool():
+    objs = [placed("backend", "general"), placed("relay", "general"), placed("backend-migrate", "general", kind="Job"), placed("inference-worker", "inference")]
+    assert cr.placement_problems(objs) == []
+
+
+def test_placement_rejects_missing_affinity_or_toleration():
+    # 한쪽만 있으면 시스템 노드에 놓이거나 taint 에 막혀 어디에도 못 놓인다
+    assert any("nodeAffinity" in p for p in cr.placement_problems([placed("backend", "general", affinity=False)]))
+    assert any("toleration" in p for p in cr.placement_problems([placed("backend", "general", toleration=False)]))
+
+
+def test_placement_rejects_a_worker_on_the_general_pool_and_wildcard_toleration():
+    assert cr.placement_problems([placed("inference-worker", "general")]) != []   # Worker 는 inference 여야 한다
+    assert any("Exists" in p for p in cr.placement_problems([placed("relay", "general", wildcard=True)]))
+
+
+def karpenter_objs():
+    objs, _ = cr.render_karpenter_config("dev")
+    return objs
+
+
+def run_karpenter(objs, keda_max=3, strategy=None, env="dev"):
+    original = cr.render_karpenter_config
+    cr.render_karpenter_config = lambda e: (objs, yaml_text(objs))
+    try:
+        return cr.karpenter_problems(env, f"pg-{env}", keda_max, 1.0, strategy or {"maxSurge": 1, "maxUnavailable": 0})
+    finally:
+        cr.render_karpenter_config = original
+
+
+def yaml_text(objs):
+    import yaml
+    return yaml.safe_dump_all(objs)
+
+
+def pool(objs, name):
+    return next(o for o in objs if o["kind"] == "NodePool" and o["metadata"]["name"] == name)
+
+
+def test_karpenter_real_dev_render_has_no_problems():
+    assert run_karpenter(karpenter_objs()) == []
+
+
+def test_karpenter_rejects_limit_below_keda_max_plus_surge():
+    objs = karpenter_objs()
+    pool(objs, "inference")["spec"]["limits"]["nodes"] = "3"   # KEDA 3 + surge 1 = 4 가 필요
+    assert any("surge" in p for p in run_karpenter(objs))
+
+
+def test_karpenter_rejects_cpu_limit_smaller_than_nodes():
+    objs = karpenter_objs()
+    pool(objs, "inference")["spec"]["limits"]["cpu"] = "6"   # 4 노드 × 2 vCPU = 8
+    assert any("limits.cpu" in p for p in run_karpenter(objs))
+
+
+def test_karpenter_rejects_spot_and_unlisted_instance_type_and_multi_type_inference():
+    objs = karpenter_objs()
+    reqs = pool(objs, "inference")["spec"]["template"]["spec"]["requirements"]
+    reqs[0]["values"] = ["on-demand", "spot"]
+    assert any("On-Demand" in p for p in run_karpenter(objs))
+    objs = karpenter_objs()
+    reqs = pool(objs, "inference")["spec"]["template"]["spec"]["requirements"]
+    next(r for r in reqs if r["key"] == "node.kubernetes.io/instance-type")["values"] = ["m7i-flex.large", "c7i-flex.large"]
+    assert any("하나로 고정" in p for p in run_karpenter(objs))
+    objs = karpenter_objs()
+    next(r for r in pool(objs, "general")["spec"]["template"]["spec"]["requirements"] if r["key"] == "node.kubernetes.io/instance-type")["values"] = ["m5.4xlarge"]
+    assert any("적격 목록" in p for p in run_karpenter(objs))
+
+
+def test_karpenter_rejects_wrong_discovery_tag_latest_ami_and_missing_taint():
+    objs = karpenter_objs()
+    nodeclass = next(o for o in objs if o["kind"] == "EC2NodeClass")
+    nodeclass["spec"]["securityGroupSelectorTerms"][0]["tags"]["karpenter.sh/discovery"] = "pg-prod"
+    nodeclass["spec"]["amiSelectorTerms"] = [{"alias": "al2023@latest"}]
+    problems = run_karpenter(objs)
+    assert any("탐색 태그" in p for p in problems) and any("고정" in p for p in problems)
+    objs = karpenter_objs()
+    pool(objs, "general")["spec"]["template"]["spec"]["taints"] = []
+    assert any("taint" in p for p in run_karpenter(objs))
+
+
+def test_karpenter_rejects_rolling_without_surge_and_consolidating_inference_nodes():
+    assert any("maxSurge" in p for p in run_karpenter(karpenter_objs(), strategy={"maxSurge": 0, "maxUnavailable": 1}))
+    objs = karpenter_objs()
+    pool(objs, "inference")["spec"]["disruption"]["consolidationPolicy"] = "WhenEmptyOrUnderutilized"
+    assert any("WhenEmpty" in p for p in run_karpenter(objs))
+
+
+def test_wildcard_check_ignores_noexecute_only_toleration_but_flags_a_catch_all():
+    # EKS 애드온 기본값(NoExecute Exists)은 NoSchedule taint 를 통과시키지 못한다 → 오탐 아님
+    o = placed("backend", "general")
+    o["spec"]["template"]["spec"]["tolerations"].append({"operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300})
+    assert cr.placement_problems([o]) == []
+    o["spec"]["template"]["spec"]["tolerations"].append({"operator": "Exists"})   # 모든 taint 통과
+    assert any("Exists" in p for p in cr.placement_problems([o]))
+
+
+def test_general_capacity_accepts_real_render_and_rejects_demand_over_limit():
+    objs, _, _ = cr.render("dev")
+    karp, _ = cr.render_karpenter_config("dev")
+    general = next(o for o in karp if o["kind"] == "NodePool" and o["metadata"]["name"] == "general")
+    assert cr.general_capacity_problems(objs, general) == []
+    cpu, mem, _ = cr.general_demand(objs)
+    assert 0.5 < cpu < 1.5 and 0.5 < mem < 3   # 실측 근거 값(dev 최대 약 0.9코어 / 1.4Gi)과 크게 어긋나지 않는다
+    for o in objs:   # backend 요청을 부풀리면 한도(노드 2대) 초과를 잡는다
+        if o["kind"] == "Deployment" and o["metadata"]["name"] == "backend":
+            o["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "2"
+    assert any("CPU" in p for p in cr.general_capacity_problems(objs, general))
+
+
+def test_general_pool_is_m7i_only_and_test_pods_target_the_pools():
+    objs = karpenter_objs()
+    general_types = next(r["values"] for r in pool(objs, "general")["spec"]["template"]["spec"]["requirements"] if r["key"] == "node.kubernetes.io/instance-type")
+    assert general_types == ["m7i-flex.large"]
+    assert cr.test_pod_problems() == []

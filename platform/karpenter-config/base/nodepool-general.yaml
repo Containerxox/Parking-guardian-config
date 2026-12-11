@@ -1,0 +1,55 @@
+# General NodePool: 일반 무상태 앱(backend, frontend, relay, 마이그레이션 Job) 전용. 시스템 MNG 에는 이 앱들이 놓이지 않는다(엄격 분리, 결정 Q1-A).
+#
+# --- 설계값과 이유 --------------------------------------------------------------------------------------------------------------
+# 인스턴스: **m7i-flex.large 하나**(2 vCPU / 8 GiB, 시간당 $0.11771, Free plan 적격). Inference 와 같은 유형이다.
+#   지금은 유형을 바꾸지 않고 KEDA·Karpenter 의 동작 검증에 집중한다(결정 R-020 개정, 2026-12-11). General·Inference 의 유형·사양은
+#   R6(PyTorch·ONNX 성능 비교) 이후 워크로드별 CPU·메모리 사용량과 부하 시험 결과로 다시 정한다. (이전 안 t3.small/c7i-flex.large 는 폐기)
+# 최대 수요(dev, 롤링 surge 포함): backend 200m/256Mi × (HPA 최대 2 + surge 1) + frontend 50m/64Mi × 2 + relay 50m/128Mi × 2 + 마이그레이션 Job 100m/256Mi
+#   = CPU 약 0.9코어 / 메모리 약 1.5Gi. 노드마다 DaemonSet 요청(CPU 약 0.2, 메모리 약 0.15Gi)이 더 든다. 노드 allocatable 은 CPU 1930m / 메모리 약 7.0Gi(실측)
+#   → 노드 1대에 들어간다. 계산은 scripts/check-render.py 가 매니페스트에서 직접 하고(general_capacity), 한도 안에 들어가는지 강제한다.
+# 한도: nodes 2 / cpu 4 / memory 16Gi (= m7i-flex.large 2대). 노드 1대분 수요에 2대 한도를 둔 이유: 노드 교체(통합·AMI 변경) 중 겹침과 AZ 분할 여유.
+#   계정 vCPU 한도(16)는 nodepool-inference.yaml 주석의 계산을 따른다(여유 0).
+# 분리: taint pg/pool=general:NoSchedule + 라벨 pg/pool=general.
+# 축소: WhenEmptyOrUnderutilized, consolidateAfter 5분. 빈 노드는 물론 "더 싼 구성으로 합칠 수 있으면" 노드를 옮긴다.
+#   (같은 유형 하나뿐이라 "더 싼 유형으로 교체" 는 없고, 두 노드의 Pod 를 한 노드로 모을 수 있을 때 한 노드를 지운다.)
+#   **한계**: dev 는 backend·frontend 가 Pod 1개이고 PDB 가 없다. 통합이 일어나 Pod 를 옮기면 그 Pod 가 잠시 없다(새 Pod 가 Ready 가 될 때까지).
+#   이 동작은 R2 시험에서 일으켜 보고 지속 시간을 기록한다 [미검증]. 문제가 크면 WhenEmpty 로 바꾼다.
+#   budgets: 한 번에 1대만.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: general
+spec:
+  template:
+    metadata:
+      labels:
+        pg/pool: general
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+      taints:
+        - key: pg/pool
+          value: general
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["m7i-flex.large"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+      expireAfter: 720h
+  limits:
+    cpu: "4"
+    memory: 16Gi
+    nodes: "2"
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"
