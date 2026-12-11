@@ -1,0 +1,18 @@
+# Karpenter 가 만드는 노드의 규격: EC2NodeClass 1개(어떤 EC2 를 어떻게) + NodePool 2개(어떤 Pod 를 위해 얼마까지).
+# 환경마다 달라지는 값(클러스터 이름 = 탐색 태그, 인스턴스 프로파일 이름)은 overlays/<환경>/ 이 정한다. 여기 값 "unset-cluster" 는 반드시 덮어써야 한다
+#   (scripts/check-render.py 가 렌더링 결과에 남았는지 검사한다).
+#
+# 적용 순서: CRD(EC2NodeClass, NodePool)는 karpenter 앱(argocd/envs/<환경>/apps/karpenter.yaml)이 설치한다. 그 전에 이 묶음이 적용되면 "kind 없음" 으로 실패하므로
+#   모든 리소스에 SkipDryRunOnMissingResource 를 달고, karpenter-config Application 의 retry 가 CRD 가 생길 때까지 재시도한다(keda ScaledObject 와 같은 방식).
+# 삭제 순서: **karpenter-config 앱 → (노드가 모두 정리된 것 확인) → karpenter 앱**. NodePool 을 지우면 Karpenter 가 그 노드를 모두 지운다(Pod 는 드레인).
+#   Karpenter 를 먼저 지우면 EC2 가 고아로 남아 과금이 계속된다 → platform/karpenter-config/README.md 의 삭제 절차.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ec2nodeclass.yaml
+  - nodepool-general.yaml
+  - nodepool-inference.yaml
+
+commonAnnotations:
+  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true

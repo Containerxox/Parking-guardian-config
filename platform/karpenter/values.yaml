@@ -1,0 +1,29 @@
+# Karpenter 컨트롤러 Helm 값 (차트 oci://public.ecr.aws/karpenter/karpenter 1.15.4, 앱 정의: argocd/envs/<환경>/apps/karpenter.yaml).
+# 환경마다 다른 값(클러스터 이름 settings.clusterName)은 이 파일이 아니라 Application 의 helm.parameters 에 둔다(dev/prod 가 같은 파일을 쓴다).
+#
+# --- 의도적으로 정한 것 -------------------------------------------------------------------------------------------------------
+# settings.interruptionQueue 를 적지 않는다: 차트 기본값이 빈 문자열이고 "비어 있으면 중단 이벤트 처리가 꺼진다". Spot 이 없고 큐를 만들지 않기로 했다(결정 Q5).
+#   대가: EC2 예정 퇴역·상태 변경을 Karpenter 가 미리 알지 못한다 → 노드가 사라지면 Pod 가 Pending 이 되고 새 노드로 복구된다(복구 시간 R7 에서 측정).
+# serviceAccount.name: Pod Identity 연결(infra cluster 스택 iam_karpenter.tf)이 이 이름(namespace karpenter / SA karpenter)에 걸려 있다. 바꾸면 양쪽을 같이 고친다.
+#   Pod Identity 를 쓰므로 SA 에 IRSA 어노테이션(eks.amazonaws.com/role-arn)을 달지 않는다.
+# 배치: 차트 기본 affinity 가 "karpenter.sh/nodepool 라벨이 없는 노드" 에만 놓는다 = Karpenter 가 만든 노드가 아닌 곳(시스템 Managed Node Group).
+#   Karpenter 가 자기 자신이 놓인 노드를 지우는 순환을 막는 설계다. 기본 podAntiAffinity(노드당 1개)와 AZ 분산(DoNotSchedule)도 그대로 둔다.
+#   → 컨트롤러 2개가 서로 다른 노드·AZ 에 놓이려면 시스템 MNG 가 AZ a·c 에 각 1대 이상 있어야 한다(없으면 한 개가 Pending).
+# 크기: 요청은 보수적으로 작게 두고(시스템 MNG 에는 Argo CD, Prometheus 등이 이미 있다) 메모리만 limit 을 둔다. CPU limit 은 두지 않는다(스로틀링으로 노드 생성이 늦어지지 않게).
+#   실제 사용량은 설치 뒤 kubectl top 으로 확인해 조정한다 [미측정].
+serviceAccount:
+  create: true
+  name: karpenter
+
+replicas: 2
+
+controller:
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+# 로그는 JSON(R4 Loki 수집). 기본 레벨 info.
+logLevel: info

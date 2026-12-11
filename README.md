@@ -28,8 +28,8 @@ apps/parking-guardian/
   overlays/<dev|prod>/
     kustomization.yaml    최상위. Argo CD 가 보는 경로(env/ 의 결과에 inject-config 를 적용)
     env/                  base + 환경 수치(HPA, replicas, PDB, AZ 분산) + config.env + 이미지 태그
-argocd/envs/<dev|prod>/   root.yaml 과 Application 5개(platform, keda, monitoring, monitoring-config, parking-guardian)
-platform/                 공용 설정(ClusterSecretStore, StorageClass), KEDA 값, 모니터링(overlays/<환경>/ 이 비밀 이름 지정)
+argocd/envs/<dev|prod>/   root.yaml 과 Application 7개(platform, keda, karpenter, karpenter-config, monitoring, monitoring-config, parking-guardian)
+platform/                 공용 설정(ClusterSecretStore, StorageClass), KEDA 값, Karpenter 값·노드 규격(karpenter-config/overlays/<환경>/), 모니터링(overlays/<환경>/ 이 비밀 이름 지정)
 scripts/                  export-config-env.py(Terraform 출력 → config.env), check-render.py(렌더링·비밀 검사)
 ```
 

@@ -1,0 +1,46 @@
+# EC2NodeClass: "어떤 EC2 를 만들 것인가". NodePool 2개(general, inference)가 같은 클래스를 쓴다.
+# 클러스터 이름(unset-cluster)과 인스턴스 프로파일 이름은 overlays/<환경>/ 이 덮어쓴다.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: default
+spec:
+  # 인스턴스 프로파일 = Terraform 이 만든 Karpenter 전용 노드 역할(infra cluster 스택 iam_karpenter.tf, 이름 <접두어>-karpenter-node).
+  # role 대신 instanceProfile 을 쓰는 이유: 컨트롤러가 IAM 프로파일을 만들 권한을 갖지 않게 한다(최소 권한). 둘 중 하나만 적는다(CRD 규칙).
+  instanceProfile: unset-cluster-karpenter-node
+
+  # AMI: AL2023 EKS 최적화 이미지. **버전을 고정**한다(v20261204 = 2026-12-11 현재 시스템 MNG 노드와 같은 릴리스, SSM 공개 파라미터로 존재 확인).
+  #   latest 로 두면 새 AMI 가 나올 때마다 노드가 "drift" 로 교체 대상이 되어 Worker 가 도는 노드가 예고 없이 바뀐다. 올릴 때는 이 줄을 Git 으로 바꾼다.
+  amiSelectorTerms:
+    - alias: al2023@v20261204
+
+  # 서브넷·보안 그룹: 태그 karpenter.sh/discovery=<클러스터 이름> 으로 찾는다(IP·ID 를 적지 않는다).
+  #   서브넷: Private App Subnet a·c(network 모듈이 태그를 달았다) → Karpenter 가 두 AZ 중에서 고른다.
+  #   보안 그룹: 클러스터 SG(EKS 생성) + node SG(ALB→앱 포트, RDS 5432 허용의 근거). 같은 태그를 가진 SG 모두가 노드에 붙는다.
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: unset-cluster
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: unset-cluster
+
+  # 루트 디스크: gp3 50GiB 암호화(시스템 MNG 와 같은 값. 모델·이미지 레이어 + 로그). 노드가 사라지면 같이 삭제.
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 50Gi
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+
+  # IMDSv2 필수. hop limit 1: 노드 위 Pod(비 hostNetwork)가 노드 역할 자격 증명을 IMDS 에서 가져가지 못하게 한다(시스템 MNG 는 EKS 기본 2).
+  #   이 노드의 Pod 는 AWS 권한을 Pod Identity 로 받으므로 IMDS 가 필요 없다. 문제가 생기면(예: 어떤 DaemonSet 이 IMDS 를 쓰는 경우) 2 로 올린다 [미검증].
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+
+  # EC2 인스턴스에 붙는 태그(비용 추적). Name 은 Karpenter 가 노드 풀 기준으로 따로 붙이지 않으므로 여기서 둔다.
+  tags:
+    Project: parking-guardian
+    ManagedBy: karpenter

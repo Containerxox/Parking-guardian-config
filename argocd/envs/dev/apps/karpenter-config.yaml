@@ -1,0 +1,31 @@
+# Karpenter 의 노드 규격(EC2NodeClass, NodePool general·inference). 경로 platform/karpenter-config/overlays/dev (환경 값만 덮어쓴다).
+# CRD 는 karpenter 앱이 설치한다. 그 전에 적용되면 "kind 없음" 이므로 리소스마다 SkipDryRunOnMissingResource(base/kustomization.yaml)를 달았고 retry 가 CRD 를 기다린다.
+# prune: NodePool 이 Git 에서 사라지면 Karpenter 가 그 노드를 모두 지운다(드레인). 의도한 삭제인지 확인하고 지운다.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: karpenter-config
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Containerxox/Parking-guardian-config.git
+    targetRevision: main
+    path: platform/karpenter-config/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: karpenter
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
