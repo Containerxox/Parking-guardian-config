@@ -71,8 +71,51 @@ alertmanager:
               {{ .Annotations.description }}
               {{ if .Labels.test }}_(통제된 시험 알림)_{{ end }}
               {{ end }}
+# 기본 규칙(R3, 2026-12-11): **Recording Rule 만 켜고 Alert Rule 은 모두 끈다.**
+#  - 이유: 차트 기본 Grafana 대시보드(Compute Resources·Node Exporter USE·API server 등)는 `node_namespace_pod_container:...:sum_rate5m` 같은
+#    Recording Rule 이름으로 질의한다. 규칙이 없어(create: false) 그 패널들이 비어 있었다(기존 결함).
+#  - Alert Rule 은 신규 장애 대응 자동화 프로젝트가 작성한다(DECISIONS R-024). 여기서 켜면 Alertmanager 없이 평가만 하고 버린다.
+#  - 그룹별 record/alert 개수는 `helm template` 렌더로 확인했다(check-render.py 가 alert 0 개를 강제한다).
+#  - 비용: 규칙이 만드는 시계열·평가 시간은 R3-5 에서 측정한다(`prometheus_rule_group_last_duration_seconds`, head series 증가).
 defaultRules:
-  create: false # 기본 경보 규칙 수십 개. Alertmanager 가 없으면 평가만 하고 버린다 → Prometheus 메모리만 쓴다
+  create: true
+  rules:
+    # --- 켠다: record 만 있는 그룹 ---
+    k8sContainerCpuUsageSecondsTotal: true
+    k8sContainerMemoryCache: true
+    k8sContainerMemoryRss: true
+    k8sContainerMemorySwap: true
+    k8sContainerMemoryWorkingSetBytes: true
+    k8sContainerResource: true
+    k8sPodOwner: true
+    kubeApiserverAvailability: true # apiserver:availability30d 등. 차트 apiserver 대시보드가 쓴다. 30일 창 규칙이라 평가 비용을 R3-5 에서 확인
+    kubeApiserverBurnrate: true # apiserver_request_sli_duration_seconds_bucket 입력(수집 유지)
+    kubeApiserverHistogram: true # apiserver_request_sli_duration_seconds_bucket 입력(수집 유지)
+    kubePrometheusGeneral: true
+    kubePrometheusNodeRecording: true
+    kubelet: true # kubelet.rules(record 3)
+    nodeExporterRecording: true # node-exporter.rules(record 15)
+    node: true # node.rules(record 5)
+    # --- 끈다: alert 가 있는 그룹(신규 프로젝트 소관) ---
+    alertmanager: false
+    etcd: false
+    configReloaders: false
+    general: false
+    kubeApiserverSlos: false
+    kubeControllerManager: false
+    kubeProxy: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false # 스케줄러는 EKS 관리형이라 수집하지 않는다(kubeScheduler.enabled=false)
+    kubeStateMetrics: false
+    network: false
+    kubernetesApps: false
+    kubernetesResources: false
+    kubernetesStorage: false
+    kubernetesSystem: false
+    nodeExporterAlerting: false
+    prometheus: false
+    prometheusOperator: false
+    windows: false
 prometheusOperator:
   admissionWebhooks:
     enabled: false # PrometheusRule 문법 검증 웹훅(+ TLS 인증서 Job 2개). 규칙을 안 쓰므로 뺀다. Argo CD hook Job 도 줄어든다
@@ -89,6 +132,27 @@ kubeScheduler: { enabled: false }
 kubeControllerManager: { enabled: false }
 kubeProxy: { enabled: false } # EKS kube-proxy 는 메트릭을 127.0.0.1 에만 연다
 # kubelet(cAdvisor: 컨테이너 CPU·메모리), coreDns, kube-state-metrics, node-exporter 는 기본값(켜짐)
+
+# API server 지표 정리(R3, 2026-12-11). 시계열 141k 중 apiserver 가 약 71k(50%)다. 대부분 히스토그램 버킷이다.
+# 원칙: 요청 수·실패율·처리 시간·etcd 지연처럼 장애 분석에 쓰는 지표는 남기고, 크기 분포·watch 내부 지표처럼 이 프로젝트의 대시보드·규칙·
+#       기본 Recording Rule 어디에서도 쓰지 않는 버킷만 지운다. 판단 근거와 시리즈 수는 METRICS_CATALOG.md(로컬)와 DECISIONS R-024 에 있다.
+# 지우는 것(6종, 모두 `_bucket` 만. 같은 이름의 `_count`/`_sum` 은 남는다):
+#   apiserver_request_body_size_bytes_bucket(7,136) / apiserver_response_sizes_bucket(4,328) / apiserver_watch_events_sizes_bucket(2,178): 크기 분포
+#   apiserver_watch_list_duration_seconds_bucket(4,644) / apiserver_watch_cache_read_wait_seconds_bucket(3,304) / apiserver_storage_list_duration_seconds_bucket(2,880): 내부 지연
+#   합계 24,470 시계열(2026-12-11 측정값).
+# 남기는 것: apiserver_request_total(요청 수·code 별 실패율), apiserver_request_duration_seconds_bucket(9,380: 웹훅 대기 포함 처리 시간 — 향후 K8s 장애 분석용, 사용자 결정),
+#            apiserver_request_sli_duration_seconds_bucket(처리 시간 SLI, 기본 Recording Rule 입력), etcd_request_duration_seconds_bucket(제어부 저장소 지연),
+#            apiserver_current_inflight_requests, workqueue_* 등 나머지 전부.
+# metricRelabelings 는 차트 기본값(le 일부 drop)을 이 목록이 통째로 대체하므로 기본 규칙을 그대로 다시 적는다.
+kubeApiServer:
+  serviceMonitor:
+    metricRelabelings:
+      - action: drop # 차트 기본값(소음이 큰 le 버킷)
+        regex: (etcd_request|apiserver_request_slo|apiserver_request_sli|apiserver_request)_duration_seconds_bucket;(0\.15|0\.2|0\.3|0\.35|0\.4|0\.45|0\.6|0\.7|0\.8|0\.9|1\.25|1\.5|1\.75|2|3|3\.5|4|4\.5|6|7|8|9|15|20|40|45|50)(\.0)?
+        sourceLabels: [__name__, le]
+      - action: drop # R3: 사용처가 없는 버킷
+        regex: apiserver_(request_body_size_bytes|response_sizes|watch_events_sizes|watch_list_duration_seconds|watch_cache_read_wait_seconds|storage_list_duration_seconds)_bucket
+        sourceLabels: [__name__]
 
 # --- Prometheus ---
 prometheus:
@@ -155,6 +219,11 @@ grafana:
 
 # --- exporters ---
 kube-state-metrics:
+  # 노드 라벨을 메트릭으로 내보낸다(kube_node_labels). 기본값은 비어 있어 풀·AZ·인스턴스 유형별 집계를 할 수 없었다.
+  # 라벨 값이 몇 종류뿐인 것만 허용한다(노드 수 × 라벨 수 시리즈. 고카디널리티 라벨은 넣지 않는다).
+  # Prometheus 에서는 label_pg_pool, label_karpenter_sh_nodepool 처럼 점·슬래시가 밑줄로 바뀐다.
+  metricLabelsAllowlist:
+    - nodes=[pg/pool,karpenter.sh/nodepool,karpenter.sh/capacity-type,topology.kubernetes.io/zone,node.kubernetes.io/instance-type,eks.amazonaws.com/nodegroup]
   resources:
     requests: { memory: 64Mi }
     limits: { memory: 128Mi }

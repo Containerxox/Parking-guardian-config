@@ -44,3 +44,14 @@ resources:
     limits:
       cpu: null
       memory: 128Mi
+
+# 메트릭(R3, 2026-12-11): 지금까지 operator 는 --enable-prometheus-metrics=false 로 떠 있어 keda_* 가 0개였다. 켜서 Prometheus 가 수집한다.
+#  - operator: keda_scaler_metrics_value(스케일러가 읽은 큐 길이), keda_scaler_active, keda_scaler_detail_errors_total, keda_scaler_metrics_latency_seconds,
+#              keda_scaled_object_errors_total, keda_internal_scale_loop_latency_seconds 등(공식 문서 2.21 확인).
+#  - metrics-apiserver: gRPC 클라이언트 지표와 apiserver_* 뿐이라 장애 분석 가치가 낮다. 켜지 않는다(필요해지면 prometheus.metricServer 를 켠다).
+#  - ServiceMonitor CRD(monitoring.coreos.com)는 monitoring 앱이 설치한다. 새로 구축할 때는 monitoring 이 먼저 Synced 여야 이 앱이 Sync 된다.
+prometheus:
+  operator:
+    enabled: true
+    serviceMonitor:
+      enabled: true

@@ -27,3 +27,20 @@ controller:
 
 # 로그는 JSON(R4 Loki 수집). 기본 레벨 info.
 logLevel: info
+
+# 메트릭(R3, 2026-12-11): ServiceMonitor 로 Prometheus 가 수집한다(차트 기본값은 꺼짐. 지금까지 karpenter_* 는 0개 수집).
+# 기본 노출량이 크다: 리더 Pod 한 개가 약 29,400 시리즈(2026-12-11 측정)를 내고 그중 71%(20,956)가 karpenter_cloudprovider_instance_type_* 다
+# (인스턴스 유형 × 존 × 용량 유형 조합마다 가격·vCPU·메모리·가용 여부). 노드 확장 분석에는 필요 없으므로 지운다.
+# 지우는 것: instance_type_* 전부, 내부 컨트롤러 히스토그램 버킷(controller_runtime_reconcile_time, workqueue 대기·작업 시간, aws_sdk_go 요청 시간).
+# 남기는 것: karpenter_nodeclaims_*, karpenter_nodes_*, karpenter_pods_*(시작 시간 포함), karpenter_scheduler_*, karpenter_nodepools_*(limit·usage),
+#            karpenter_voluntary_disruption_*(통합), karpenter_interruption_*, karpenter_cloudprovider_* 중 instance_type 이 아닌 것(오류·지연).
+# 예상 시리즈 약 1,200~2,000 [추정]. 실제 값은 R3-5 에서 측정한다.
+serviceMonitor:
+  enabled: true
+  metricRelabelings:
+    - action: drop
+      regex: karpenter_cloudprovider_instance_type_.*
+      sourceLabels: [__name__]
+    - action: drop
+      regex: (controller_runtime_reconcile_time_seconds|workqueue_queue_duration_seconds|workqueue_work_duration_seconds|aws_sdk_go_.*)_bucket
+      sourceLabels: [__name__]
