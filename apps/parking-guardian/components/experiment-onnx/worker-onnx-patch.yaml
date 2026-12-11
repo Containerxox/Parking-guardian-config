@@ -19,6 +19,14 @@ spec:
               aws s3 sync "s3://${MODELS_BUCKET}/${MODEL_VERSION}-onnx/" /models/onnx/ --no-progress
               echo "fetch-models end   $(date -u +%Y-%m-%dT%H:%M:%SZ)"
               ls -l /models/onnx
+          # R6-2B 시험: 256Mi 에서는 쓰기 대기(dirty) 페이지 캐시 때문에 OOMKilled 재시작이 3/3, 384·512Mi 는 6/6 정상(필요량 약 430MiB).
+          # Prod 와 공유하는 base 는 건드리지 않고 Dev 전용인 이 Component 에서만 올린다. init 종료 후 limit 은 해제되므로 상시 비용은 없다.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
       containers:
         - name: inference-worker
           # 태그 597dff5 = PyTorch Worker 와 같은 App 커밋에서 빌드해 ECR 에 올린 ONNX 이미지(R6-2).
