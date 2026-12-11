@@ -987,6 +987,9 @@ def render_with_onnx_component() -> tuple[list[dict], list[dict]]:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "parking-guardian"
         shutil.copytree(APP_DIR, work)
+        # dev overlay 가 이미 experiment-onnx 를 켜 둔 경우(R6-2 활성화 중)에도 "PyTorch 기준 대 ONNX 적용" 비교가 되도록, 임시 복사본에서는 그 줄을 먼저 뺀다.
+        dev_kust = work / "overlays" / "dev" / "kustomization.yaml"
+        dev_kust.write_text("\n".join(l for l in dev_kust.read_text(encoding="utf-8").splitlines() if "components/experiment-onnx" not in l) + "\n", encoding="utf-8", newline="\n")
         config = work / "overlays" / "dev" / "env" / "config.env"
         if not config.exists():
             lines = [raw.split("  #")[0].rstrip() for raw in (work / "config.env.example").read_text(encoding="utf-8").splitlines()

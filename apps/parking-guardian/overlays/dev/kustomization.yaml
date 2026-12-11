@@ -14,3 +14,5 @@ resources:
 
 components:
   - ../../components/inject-config
+  # R6-2: Worker 를 ONNX Runtime 으로 전환(실험). 복원 = 아래 한 줄 삭제 후 커밋. 절차는 components/experiment-onnx/README.md
+  - ../../components/experiment-onnx

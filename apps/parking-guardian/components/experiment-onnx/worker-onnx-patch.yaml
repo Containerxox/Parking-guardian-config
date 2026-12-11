@@ -21,5 +21,5 @@ spec:
               ls -l /models/onnx
       containers:
         - name: inference-worker
-          # 태그는 R6-2 에서 ONNX 이미지를 ECR 에 올릴 때(승인 후) 실제 값으로 바꾼다. "unset" 이면 Pod 는 ImagePullBackOff 이다(replicas 0 이면 영향 없음).
-          image: parking-guardian/inference-worker-onnx:unset
+          # 태그 597dff5 = PyTorch Worker 와 같은 App 커밋에서 빌드해 ECR 에 올린 ONNX 이미지(R6-2).
+          image: parking-guardian/inference-worker-onnx:597dff5
