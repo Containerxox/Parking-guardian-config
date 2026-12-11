@@ -655,3 +655,15 @@ def test_export_loki_values_rejects_wrong_names(tmp_path, env, bucket):
     _tmp_values(tmp_path, env)
     with pytest.raises(SystemExit):
         exl.write_values(env, bucket, tmp_path)
+
+
+def test_dev_placeholder_bucket_is_rejected_but_prod_is_allowed():
+    common, per, grafana = _loki()
+    dev = copy.deepcopy(per["dev"])
+    for k in ("chunks", "ruler", "admin"):
+        dev["loki"]["storage"]["bucketNames"][k] = "pg-dev-loki-REPLACE_ME"
+    assert any("REPLACE_ME" in x for x in cr.loki_config_problems("dev", common, dev, grafana))
+    prod = copy.deepcopy(per["prod"])
+    for k in ("chunks", "ruler", "admin"):
+        prod["loki"]["storage"]["bucketNames"][k] = "pg-prod-loki-REPLACE_ME"
+    assert cr.loki_config_problems("prod", common, prod, grafana) == []

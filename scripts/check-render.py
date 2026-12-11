@@ -749,6 +749,9 @@ def loki_config_problems(env: str, common: dict, per_env: dict, grafana: dict) -
     names = {buckets.get("chunks"), buckets.get("ruler"), buckets.get("admin")}
     if len(names) != 1 or not all(isinstance(n, str) and BUCKET_OK.fullmatch(n) and n.startswith(f"pg-{env}-loki-") for n in names):
         problems.append(f"values-{env}.yaml 버킷 이름이 pg-{env}-loki-<계정ID 12자리 또는 REPLACE_ME> 하나가 아니다: {sorted(map(str, names))}")
+    # 실제 배포되는 dev 는 자리표시자가 남으면 안 된다(Terraform 출력으로 채운 값). prod 는 아직 배포하지 않아 REPLACE_ME 를 허용한다
+    if env == "dev" and any(isinstance(n, str) and "REPLACE_ME" in n for n in names):
+        problems.append("values-dev.yaml 에 REPLACE_ME 가 남아 있다(scripts/export-loki-values.py --env dev 로 채운다)")
     # Grafana
     g = grafana.get("grafana") or {}
     res = g.get("resources") or {}
