@@ -1,4 +1,4 @@
-"""Grafana 대시보드 JSON 7개를 만든다(Phase 1 용 3개 + Phase 2 용 4개). 손으로 JSON 을 고치지 말고 이 파일을 고친 뒤 다시 실행한다.
+"""Grafana 대시보드 JSON 9개를 만든다(Phase 1 용 3개 + Phase 2 용 4개 + R3 용 2개). 손으로 JSON 을 고치지 말고 이 파일을 고친 뒤 다시 실행한다.
 
     python build_dashboards.py          (이 폴더에서. 표준 라이브러리만 쓴다)
 
@@ -496,11 +496,190 @@ def ai_inference_e2e():
     return dashboard("pg2-inference", "Parking Guardian / AI Inference & E2E (Phase 2)", P, ["parking-guardian", "phase2"], time_from="now-1h")
 
 
+def autoscaling_pipeline():
+    """Autoscaling Pipeline (R3): 큐 → KEDA → Worker Pod → Karpenter 노드까지 한 화면. 위에서 아래가 확장 순서다.
+    KEDA(keda_*) 지표 이름·라벨은 공식 문서 2.21 기준이며 배포 전이라 실제 라벨은 R3-5 에서 확인한다(패널 설명에 표시)."""
+    P = []
+    P.append(text(
+        "**읽는 법 (위 → 아래 = 확장 순서)** ① 큐에 일이 쌓인다 → ② KEDA 가 큐 값을 읽고 Worker 개수를 정한다 → ③ Pod 가 놓일 노드가 모자라면 Karpenter 가 노드를 만든다 → "
+        "④ Pod 가 Ready 가 되기까지 구간(노드 대기 / 이미지·init / 모델 로딩) → ⑤ 쓰는 vCPU 와 한도. "
+        "**큐 값은 두 곳에서 본다**: Relay(SQS API 직접 조회)와 KEDA 가 읽은 값. 서로 다르면 둘 중 하나가 고장이다.", 0, 0, 24, 3))
+
+    # ① 큐
+    P.append(panel("① 큐 메시지 수 (Relay 가 SQS API 로 조회)", [
+        q('max by (state) (pg_queue_messages{queue="main"})', "{{state}}"),
+    ], 0, 3, 8, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="visible = 대기, not_visible = 처리 중(Worker 가 받아 처리하는 중), delayed = 지연. KEDA 와 무관하게 Relay 가 읽는다. 값이 오래됐으면 오른쪽 '값 나이'를 본다."))
+    P.append(panel("① 가장 오래된 미완료 작업 나이 (DB 기준)", [
+        q('max(pg_oldest_open_job_age_seconds)', "가장 오래된 작업", ORANGE),
+    ], 8, 3, 8, 8, unit="s", legend_calcs=("max", "lastNotNull"),
+        desc="DB 의 DetectionJob 중 끝나지 않은 가장 오래된 것의 나이. 큐 적체가 실제 대기 시간으로 이어지는지 본다. No data = Relay/DB 조회 실패."))
+    P.append(panel("① DLQ 와 지표 값의 나이", [
+        q('max(pg_queue_messages{queue="dlq",state="visible"})', "DLQ 메시지", CRITICAL),
+        q('max(pg:queue_depth_age_seconds:max)', "큐 값 나이(초)", GREEN),
+        q('max(pg:relay_pass_age_seconds:max)', "Relay 순회 나이(초)", BLUE),
+    ], 16, 3, 8, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="DLQ 는 0 이어야 한다. '값 나이'가 수십 초를 넘으면 위 큐 값이 낡은 것이다(Relay 정지·SQS 호출 실패). 단위가 달라 한 패널에 있으나 읽는 값은 각각이다."))
+
+    # ② KEDA / Worker
+    P.append(panel("② KEDA 가 읽은 값 (스케일러 메트릭)", [
+        q('max by (scaledObject) (keda_scaler_metrics_value)', "{{scaledObject}}", ORANGE),
+    ], 0, 11, 8, 8, unit="short", legend_calcs=("max", "lastNotNull"),
+        desc="keda_scaler_metrics_value: KEDA 가 큐에서 읽은 값(HPA 에 전달). ① 의 visible+not_visible 과 비슷하게 움직여야 한다. [R3-5 에서 라벨 이름 확인 전: 지표 이름은 공식 문서 2.21 기준]"))
+    P.append(panel("② Worker 개수: 목표 / HPA 요구 / Ready", [
+        q('max(kube_deployment_spec_replicas{namespace="parking-guardian",deployment="inference-worker"})', "Deployment 목표", BLUE_DARK),
+        q('max(kube_horizontalpodautoscaler_status_desired_replicas{namespace="parking-guardian",horizontalpodautoscaler=~"keda-hpa-.*"})', "HPA 요구", ORANGE),
+        q('max(kube_deployment_status_replicas_ready{namespace="parking-guardian",deployment="inference-worker"})', "Ready", GREEN),
+    ], 8, 11, 8, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="요구 > Ready 인 시간이 길면 Pod 가 놓이거나 Ready 가 되는 데 걸리는 중(③④ 참고). KEDA 가 만든 HPA 이름은 keda-hpa-<ScaledObject>."))
+    P.append(panel("② KEDA 상태: 오류와 읽기 지연", [
+        q('sum by (scaledObject) (increase(keda_scaler_detail_errors_total[5m]))', "오류(5분) {{scaledObject}}", CRITICAL),
+        q('max by (scaledObject) (keda_scaler_metrics_latency_seconds)', "읽기 지연(초) {{scaledObject}}", BLUE),
+    ], 16, 11, 8, 8, unit="short", legend_calcs=("max", "lastNotNull"),
+        desc="오류가 0 이 아니면 KEDA 가 큐를 못 읽는다(권한·네트워크). 이때 확장이 멈추므로 ① 의 Relay 값과 비교한다."))
+
+    # ③ Karpenter
+    P.append(panel("③ NodePool 한도 사용률 (vCPU)", [
+        q('karpenter_nodepools_usage{resource_type="cpu"} / karpenter_nodepools_limit{resource_type="cpu"}', "{{nodepool}}"),
+    ], 0, 19, 8, 8, unit="percentunit", color_by_name=True, decimals=0, thresholds=[1],
+        desc="1(100%)이 되면 Karpenter 가 그 NodePool 에 더 노드를 만들 수 없다 → Pod 가 Pending 으로 남는다."))
+    P.append(panel("③ 풀별 노드 수", [
+        q('sum by (pool) (pg:node_count:count_by_pool_zone)', "{{pool}}"),
+    ], 8, 19, 8, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="system = Managed Node Group, general·inference = Karpenter NodePool. kube_node_labels 허용 목록(R3)이 적용돼야 보인다."))
+    P.append(panel("③ 배치되지 못한 Pod / 스케줄러 큐", [
+        q('max(karpenter_scheduler_unschedulable_pods_count)', "Karpenter 가 보는 unschedulable Pod", CRITICAL),
+        q('max(karpenter_scheduler_queue_depth)', "스케줄링 큐 깊이", BLUE),
+        q('sum(kube_pod_status_phase{namespace="parking-guardian",phase="Pending"}) or vector(0)', "앱 Pending Pod", YELLOW),
+    ], 16, 19, 8, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="새 노드가 만들어지는 동안은 잠시 올라간다. 오래 0 이 아니면 노드가 안 만들어지는 것(한도·쿼터·용량 부족)."))
+
+    # ④ Pod 시작 구간
+    P.append(panel("④ Worker Pod 시작 구간 (초, 최근 Pod 의 최댓값)", [
+        q('max(pg:worker_pod_pending_seconds)', "Pod 생성→노드 배치(노드 대기 포함)", ORANGE_DARK),
+        q('max(pg:worker_pod_init_seconds)', "배치→init 완료(이미지 pull)", ORANGE),
+        q('max(pg:worker_pod_ready_seconds)', "init→Ready(모델 로딩)", ORANGE_LIGHT),
+        q('max(pg:worker_pod_total_seconds)', "합계", BLUE_DARK),
+    ], 0, 27, 12, 8, unit="s", legend_calcs=("max", "lastNotNull"),
+        desc="R2 측정 기준(콜드 스타트 92.8초): 노드 약 31초, init 약 9초, 이미지 약 20초, 모델+첫 작업 약 9.7초(상한). Worker 가 없으면 No data."))
+    P.append(panel("④ NodeClaim 생성·종료 (5분 증가분)", [
+        q('sum by (nodepool) (increase(karpenter_nodeclaims_created_total[5m]))', "생성 {{nodepool}}", ORANGE),
+        q('sum by (nodepool) (increase(karpenter_nodeclaims_terminated_total[5m]))', "종료 {{nodepool}}", BLUE),
+    ], 12, 27, 12, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="NodeClaim 은 Karpenter 가 노드 한 대를 요청한 기록. 생성이 계속되면 확장 중, 종료가 계속되면 통합(Consolidation) 중."))
+
+    # ⑤ vCPU, 중단, 수집 상태
+    P.append(panel("⑤ vCPU: 클러스터 기준 추정 (점선 = 리전 쿼터 16)", [
+        q('pg:cluster_vcpu_estimate:sum', "클러스터 추정 vCPU", BLUE),
+    ], 0, 35, 8, 8, unit="short", decimals=0, thresholds=[16], legend_calcs=("max", "lastNotNull"),
+        desc="등록된 노드의 vCPU 합이다. AWS 가 센 실제 쿼터 사용량(AWS/Usage)과 다르다: 기동·종료 중인 인스턴스와 EKS 밖 인스턴스를 모른다. 실제 값은 aws cli 로 확인(METRICS_CATALOG.md)."))
+    P.append(panel("⑤ Karpenter 중단·오류 (15분 증가분)", [
+        q('sum by (reason) (increase(karpenter_nodeclaims_disrupted_total[15m]))', "중단 {{reason}}", YELLOW),
+        q('sum by (error, method) (increase(karpenter_cloudprovider_errors_total[15m]))', "AWS 오류 {{method}}/{{error}}", CRITICAL),
+    ], 8, 35, 8, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="중단 = 통합·비어서 삭제 등. NodeClaimNotFoundError(Delete)는 이미 없는 인스턴스를 지우려 한 것으로 흔하고 무해하다."))
+    P.append(panel("⑤ 수집 상태 (KEDA·Karpenter)", [
+        q('max by (job) (up{job=~"keda-operator|karpenter"})', "{{job}}"),
+    ], 16, 35, 8, 8, kind="state-timeline", legend_calcs=("lastNotNull",),
+        desc="초록 = Prometheus 가 지표를 긁는 중. 빨강 = 수집 실패. No data = ServiceMonitor 미적용. 위 패널이 비면 먼저 여기를 본다."))
+    return dashboard("pg3-autoscaling", "Parking Guardian / Autoscaling Pipeline (KEDA·Karpenter)", P, ["parking-guardian", "phase2", "r3"], refresh="30s", time_from="now-1h")
+
+
+def capacity_limits():
+    """Capacity & Limits (R3): 풀·AZ 용량, 컨테이너 포화도, API Server 핵심 지표, Prometheus 자체 상태."""
+    P = []
+    P.append(text(
+        "**Capacity & Limits** ① 풀별 CPU·메모리 요청 대 allocatable ② AZ 분산 ③ 컨테이너 사용률(CPU 요청 대비 사용률·메모리/limit. CPU limit 이 없어 CPU 스로틀링 지표는 존재하지 않는다) "
+        "④ Kubernetes API Server(요청·실패율·지연) ⑤ Prometheus 자체 상태. "
+        "④⑤ 는 장애 때 '지표 수집기와 제어부가 멀쩡한가'를 먼저 확인하는 곳이다.", 0, 0, 24, 3))
+
+    # ① 풀 용량
+    P.append(panel("① 풀별 CPU: Pod 요청 / allocatable", [
+        q('pg:pod_cpu_requests_cores:sum_by_pool / pg:node_cpu_allocatable_cores:sum_by_pool', "{{pool}}"),
+    ], 0, 3, 12, 8, unit="percentunit", color_by_name=True, decimals=0, thresholds=[1],
+        desc="Running Pod 의 CPU 요청 합 ÷ 노드 allocatable. 100% 에 가까우면 새 Pod 가 놓일 자리가 없다(Karpenter 풀이면 새 노드를 만든다)."))
+    P.append(panel("① 풀별 메모리: Pod 요청 / allocatable", [
+        q('pg:pod_memory_requests_bytes:sum_by_pool / pg:node_memory_allocatable_bytes:sum_by_pool', "{{pool}}"),
+    ], 12, 3, 12, 8, unit="percentunit", color_by_name=True, decimals=0, thresholds=[1],
+        desc="메모리는 CPU 와 달리 부족하면 Pod 가 밀려나거나 OOM 이 난다. 요청 기준이라 실제 사용량이 아니다."))
+
+    # ② AZ
+    P.append(panel("② AZ·앱별 실행 중 Pod 수", [
+        q('pg:pods_running:count_by_app_zone', "{{app}} / {{zone}}"),
+    ], 0, 11, 12, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="같은 앱의 Pod 가 한 AZ 에 몰렸는지 본다. AZ 에 분산됐어도 시스템 전체의 고가용성이 보장되는 것은 아니다(DB 단일 AZ 등)."))
+    P.append(panel("② 풀·AZ 별 노드 수", [
+        q('pg:node_count:count_by_pool_zone', "{{pool}} / {{zone}}"),
+    ], 12, 11, 12, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull")))
+
+    # ③ 포화도
+    P.append(panel("③ CPU 요청 대비 사용률 (스로틀링 아님)", [
+        q('pg:container_cpu_request_utilization:rate5m', "{{pod}}/{{container}}"),
+    ], 0, 19, 12, 8, unit="percentunit", color_by_name=True, decimals=0, thresholds=[1],
+        desc="실제 CPU 사용량 ÷ CPU 요청. 1(100%)을 넘으면 요청보다 많이 쓰는 중이다. CPU 스로틀링 지표가 아니다: 이 클러스터는 CPU limit 이 없어 스로틀링 자체가 없다. 노드가 붐비면 요청만큼만 보장된다."))
+    P.append(panel("③ 메모리 working set / limit (앱 컨테이너)", [
+        q('pg:container_memory_working_set_over_limit:ratio', "{{pod}}/{{container}}"),
+    ], 12, 19, 12, 8, unit="percentunit", color_by_name=True, decimals=0, thresholds=[0.9],
+        desc="점선 90%. 1 에 닿으면 OOMKilled. limit 이 없는 컨테이너는 나오지 않는다."))
+
+    # ④ API Server
+    P.append(panel("④ API Server 요청률 (코드별)", [
+        q('sum by (code) (rate(apiserver_request_total[5m]))', "{{code}}"),
+    ], 0, 27, 6, 8, unit="reqps", color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="apiserver_request_total. 제어부(EKS 관리형) 부하. 5xx·429 가 보이면 제어부 문제."))
+    P.append(panel("④ API Server 실패율 (5xx)", [
+        q('sum(rate(apiserver_request_total{code=~"5.."}[5m])) / sum(rate(apiserver_request_total[5m]))', "5xx 비율", CRITICAL),
+    ], 6, 27, 6, 8, unit="percentunit", decimals=2, legend_calcs=("max", "lastNotNull"),
+        desc="0 에 가까워야 한다. 요청이 없으면 No data."))
+    P.append(panel("④ API Server 처리 시간 p99 (verb 별, WATCH 제외)", [
+        q('histogram_quantile(0.99, sum by (le, verb) (rate(apiserver_request_sli_duration_seconds_bucket{verb!~"WATCH|CONNECT"}[5m])))', "{{verb}}"),
+    ], 12, 27, 6, 8, unit="s", color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="SLI 버킷 기준(웹훅 대기 제외). 평소 0.1초 안쪽. 길어지면 etcd 지연(오른쪽)과 같이 본다."))
+    P.append(panel("④ etcd 요청 지연 p99 (operation 별)", [
+        q('histogram_quantile(0.99, sum by (le, operation) (rate(etcd_request_duration_seconds_bucket[5m])))', "{{operation}}"),
+    ], 18, 27, 6, 8, unit="s", color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="API Server 가 etcd 에 저장·조회하는 데 걸린 시간. API 지연의 원인이 저장소인지 가린다."))
+
+    # ⑤ Prometheus 자체
+    P.append(panel("⑤ Prometheus 활성 시계열", [
+        q('max(prometheus_tsdb_head_series)', "활성 시계열", BLUE),
+    ], 0, 35, 6, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"),
+        desc="메모리 사용량과 거의 비례한다. 갑자기 늘면 새 지표(라벨 폭증)를 의심한다. 2026-12-11 R3 이전 기준 약 14만."))
+    P.append(panel("⑤ Prometheus 초당 수집 샘플", [
+        q('rate(prometheus_tsdb_head_samples_appended_total[5m])', "샘플/초", BLUE),
+    ], 6, 35, 6, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull")))
+    P.append(panel("⑤ Prometheus 메모리 (working set) / limit", [
+        q('container_memory_working_set_bytes{namespace="monitoring",pod="prometheus-monitoring-prometheus-0",container="prometheus"}', "working set", BLUE),
+    ], 12, 35, 6, 8, unit="bytes", thresholds=[1610612736], legend_calcs=("max", "lastNotNull"),
+        desc="점선 = limit 1536 MiB. 닿으면 OOMKilled 로 재시작하고 최근 데이터 일부가 사라진다."))
+    P.append(panel("⑤ Prometheus 저장 볼륨 사용률", [
+        q('max(kubelet_volume_stats_used_bytes{namespace="monitoring"} / kubelet_volume_stats_capacity_bytes{namespace="monitoring"})', "사용률", BLUE),
+    ], 18, 35, 6, 8, unit="percentunit", decimals=1, thresholds=[0.8], legend_calcs=("max", "lastNotNull"),
+        desc="점선 80%(보존 크기 8GiB / 볼륨 10GiB). 보존 한도가 먼저 오래된 데이터를 지운다."))
+    P.append(panel("⑤ 대상별 수집 샘플 수 (상위 8)", [
+        q('topk(8, max by (job) (scrape_samples_scraped))', "{{job}}"),
+    ], 0, 43, 8, 8, unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+        desc="한 번 긁을 때 들어오는 샘플 수. 어떤 대상이 시계열을 많이 만드는지 찾는다(R3 에서 apiserver 버킷·Karpenter instance_type 을 줄였다)."))
+    P.append(panel("⑤ 규칙 평가·저장소 오류 (1시간 증가분)", [
+        q('sum(increase(prometheus_rule_evaluation_failures_total[1h]))', "규칙 평가 실패", CRITICAL),
+        q('sum(increase(prometheus_tsdb_compactions_failed_total[1h]))', "압축 실패", YELLOW),
+        q('sum(increase(prometheus_tsdb_wal_corruptions_total[1h]))', "WAL 손상", RED_SERIES),
+        q('sum(increase(prometheus_target_scrapes_exceeded_sample_limit_total[1h]))', "샘플 한도 초과", VIOLET),
+    ], 8, 43, 8, 8, unit="short", decimals=0, legend_calcs=("max", "lastNotNull"), desc="모두 0 이어야 한다."))
+    P.append(panel("⑤ 규칙 그룹 평가 시간 (최대) / 설정 재적재", [
+        q('max(prometheus_rule_group_last_duration_seconds)', "규칙 그룹 평가(초)", BLUE),
+        q('prometheus_config_last_reload_successful', "설정 재적재 성공(1)", GREEN),
+    ], 16, 43, 8, 8, unit="short", legend_calcs=("max", "lastNotNull"),
+        desc="평가 시간이 평가 주기(30초)에 가까워지면 규칙이 밀린다. 재적재 성공 값이 0 이면 최근 설정(규칙·수집 대상) 변경이 적용되지 않았다."))
+    return dashboard("pg3-capacity", "Parking Guardian / Capacity & Limits", P, ["parking-guardian", "phase2", "r3"], refresh="30s", time_from="now-3h")
+
+
 if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     for name, build in (("phase-comparison", phase_comparison), ("resources", resources), ("inference", inference),
                         ("overview-phase2", overview_phase2), ("infrastructure-phase2", infrastructure_phase2),
-                        ("pipeline-phase2", pipeline_phase2), ("ai-inference-phase2", ai_inference_e2e)):
+                        ("pipeline-phase2", pipeline_phase2), ("ai-inference-phase2", ai_inference_e2e),
+                        ("autoscaling-pipeline", autoscaling_pipeline), ("capacity-limits", capacity_limits)):
         out = here / f"{name}.json"
         out.write_text(json.dumps(build(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print("wrote", out.name)

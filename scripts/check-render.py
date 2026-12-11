@@ -515,6 +515,150 @@ def monitoring_problems(env: str, prefix: str) -> list[str]:
     return problems
 
 
+# --- 관측성(R3) 검사 ---------------------------------------------------------------------------------------------------
+# 1) Alertmanager·기존 Alert Rule 12개는 현재 상태 유지(DECISIONS R-024)  2) 차트 기본 규칙은 Recording 만(알림 0)
+# 3) 지우는 지표(apiserver 버킷·Karpenter instance_type 등)를 대시보드·규칙이 쓰지 않음  4) 우리 대시보드가 쓰는 pg: 규칙 이름이 정의돼 있음
+# 5) (helm 이 있을 때) 렌더된 기본 규칙에 alert 0 개, 기본 대시보드가 쓰는 Recording 이름이 모두 규칙으로 존재
+
+MON = REPO / "platform" / "monitoring"
+RULES_DIR = MON / "config" / "rules"
+DASH_DIR = MON / "config" / "dashboards"
+EXPECTED_ALERTS = {
+    "PGWorkerNotReady", "PGWorkerDown", "PGE2EP95High", "PGWorkerMetricsMissing", "PGHttp5xxRateHigh", "PGPodCrashLooping",
+    "PGPodPending", "PGDLQHasMessages", "PGQueueBacklogSustained", "PGPipelineOldestJobAge", "PGPipelineMetricsMissing", "PGAlertPipelineTest",
+}
+# kube-prometheus-stack 92.14.1 의 기본 규칙 그룹 중 alert 가 들어 있는 것(렌더로 확인). 이것이 켜지면 안 된다.
+ALERT_RULE_GROUPS = [
+    "alertmanager", "etcd", "configReloaders", "general", "kubeApiserverSlos", "kubeControllerManager", "kubeProxy",
+    "kubeSchedulerAlerting", "kubeSchedulerRecording", "kubeStateMetrics", "network", "kubernetesApps", "kubernetesResources",
+    "kubernetesStorage", "kubernetesSystem", "nodeExporterAlerting", "prometheus", "prometheusOperator", "windows",
+]
+_IDENT = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
+
+
+def drop_name_patterns(relabelings: list[dict]) -> list[re.Pattern]:
+    """metricRelabelings 중 "지표 이름만 보고 지우는" drop 규칙의 정규식. le 같은 다른 라벨을 같이 보는 규칙은 제외한다(이름 전체를 지우지 않는다)."""
+    out = []
+    for r in relabelings or []:
+        if r.get("action") == "drop" and r.get("sourceLabels") == ["__name__"]:
+            out.append(re.compile(r["regex"]))
+    return out
+
+
+def dropped_names_used(patterns: list[re.Pattern], texts: dict[str, str]) -> list[str]:
+    """texts(파일 이름 → 내용) 안에서 지우는 지표 이름이 쓰인 곳 목록. 식별자 전체가 정규식에 일치할 때만 센다."""
+    found = []
+    for where, text in texts.items():
+        for ident in set(_IDENT.findall(text)):
+            if any(p.fullmatch(ident) for p in patterns):
+                found.append(f"{where}: {ident}")
+    return sorted(found)
+
+
+def alert_names(doc: dict) -> list[str]:
+    return [r["alert"] for g in doc["spec"]["groups"] for r in g["rules"] if "alert" in r]
+
+
+def record_names(doc: dict) -> set[str]:
+    return {r["record"] for g in doc["spec"]["groups"] for r in g["rules"] if "record" in r}
+
+
+def unknown_pg_rule_names(dashboard_texts: dict[str, str], records: set[str]) -> list[str]:
+    """대시보드가 쓰는 pg: 로 시작하는 규칙 이름 중 정의되지 않은 것."""
+    bad = []
+    for where, text in dashboard_texts.items():
+        for name in set(re.findall(r"pg:[a-zA-Z0-9_:]+", text)):
+            if name not in records:
+                bad.append(f"{where}: {name}")
+    return sorted(bad)
+
+
+def default_rule_gaps(rendered: list[dict]) -> tuple[int, list[str]]:
+    """렌더된 차트 매니페스트에서 (기본 PrometheusRule 의 alert 개수, 기본 대시보드가 쓰는데 규칙이 없는 Recording 이름)."""
+    records, alerts, used = set(), 0, set()
+    for d in rendered:
+        if d.get("kind") == "PrometheusRule":
+            for g in d["spec"]["groups"]:
+                for r in g["rules"]:
+                    alerts += "alert" in r
+                    if "record" in r:
+                        records.add(r["record"])
+        elif d.get("kind") == "ConfigMap" and "grafana_dashboard" in (d["metadata"].get("labels") or {}):
+            for v in (d.get("data") or {}).values():
+                # 규칙 이름 형태: 소문자·밑줄 토큰이 콜론으로 이어진 것(Grafana 변수 datasource:queryparam, 범례 tcp:50 같은 것은 아래에서 제외)
+                used |= {m for m in re.findall(r"(?<![A-Za-z0-9_])(?::?[a-zA-Z_][a-zA-Z0-9_]*(?::[a-zA-Z0-9_]+)+)", v)
+                         if not re.fullmatch(r"(datasource|tcp|udp):\w+", m)}
+    return alerts, sorted(used - records)
+
+
+def observability_problems() -> list[str]:
+    problems: list[str] = []
+    mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
+    # 1) 현재 상태 유지
+    if (mon.get("alertmanager") or {}).get("enabled") is not False:
+        problems.append("alertmanager.enabled 가 false 가 아니다(R-024: 현재 상태 유지, 신규 프로젝트가 켠다)")
+    names = []
+    for f in sorted(RULES_DIR.glob("pg-alert*.yaml")):
+        names += alert_names(yaml.safe_load(f.read_text(encoding="utf-8")))
+    if set(names) != EXPECTED_ALERTS or len(names) != len(EXPECTED_ALERTS):
+        problems.append(f"기존 Alert Rule 12개가 달라졌다(R-024: PG 에서 수정·추가·삭제하지 않는다): 차이 {sorted(set(names) ^ EXPECTED_ALERTS)}")
+    # 2) 기본 규칙은 Recording 만
+    dr = mon.get("defaultRules") or {}
+    if dr.get("create"):
+        on = [g for g in ALERT_RULE_GROUPS if (dr.get("rules") or {}).get(g, True) is not False]
+        if on:
+            problems.append(f"defaultRules 의 알림 그룹이 켜져 있거나 지정되지 않았다(차트 기본값은 켜짐): {on}")
+    # 3) 지우는 지표를 우리 파일이 쓰는지
+    own = {str(f.relative_to(REPO)): f.read_text(encoding="utf-8") for f in list(DASH_DIR.glob("*.json")) + list(RULES_DIR.glob("*.yaml"))}
+    api_patterns = drop_name_patterns(((mon.get("kubeApiServer") or {}).get("serviceMonitor") or {}).get("metricRelabelings"))
+    karp = yaml.safe_load((REPO / "platform" / "karpenter" / "values.yaml").read_text(encoding="utf-8"))
+    karp_patterns = drop_name_patterns(((karp.get("serviceMonitor") or {}).get("metricRelabelings")))
+    for hit in dropped_names_used(api_patterns + karp_patterns, own):
+        problems.append(f"지우는 지표를 쓰고 있다: {hit}")
+    # 4) 우리 대시보드의 pg: 규칙 이름
+    rec = record_names(yaml.safe_load((RULES_DIR / "pg-recording.yaml").read_text(encoding="utf-8")))
+    if alert_names(yaml.safe_load((RULES_DIR / "pg-recording.yaml").read_text(encoding="utf-8"))):
+        problems.append("pg-recording.yaml 에 alert 가 있다(알림 규칙은 신규 프로젝트 소관)")
+    for bad in unknown_pg_rule_names({k: v for k, v in own.items() if k.endswith(".json")}, rec):
+        problems.append(f"대시보드가 정의되지 않은 규칙 이름을 쓴다: {bad}")
+    return problems
+
+
+def default_dashboard_problems() -> tuple[list[str], bool]:
+    """helm 으로 monitoring 차트를 렌더해 기본 규칙 alert 0 개·기본 대시보드 규칙 이름 충족을 본다. (문제, 검사 수행 여부)"""
+    helm = shutil.which("helm")
+    app = (REPO / "argocd" / "envs" / "dev" / "apps" / "monitoring.yaml").read_text(encoding="utf-8")
+    ver = re.search(r"targetRevision:\s*(\d+\.\d+\.\d+)", app)
+    if not helm or not ver:
+        return [], False
+    r = subprocess.run([helm, "template", "monitoring", "prometheus-community/kube-prometheus-stack", "--version", ver.group(1), "-n", "monitoring",
+                        "-f", str(MON / "values.yaml")], capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        return [], False  # 차트 저장소가 없으면(오프라인·CI) 건너뛴다
+    alerts, missing = default_rule_gaps([d for d in yaml.safe_load_all(r.stdout) if d])
+    problems = []
+    if alerts:
+        problems.append(f"렌더된 기본 PrometheusRule 에 alert 가 {alerts}개 있다(Recording 만 켜야 한다)")
+    if missing:
+        problems.append(f"기본 대시보드가 쓰는데 규칙이 없는 이름: {missing[:6]}{' ...' if len(missing) > 6 else ''}")
+    return problems, True
+
+
+def check_observability() -> None:
+    print("\n=== 관측성(R3) ===")
+    probs = observability_problems()
+    check(not probs, "Alertmanager·Alert Rule 12개 유지, 기본 규칙 Recording 만, 지우는 지표 미사용, pg: 규칙 이름 정의됨")
+    for p in probs:
+        check(False, p)
+    probs, ran = default_dashboard_problems()
+    if ran:
+        check(not probs, "기본 규칙 alert 0 개, 기본 대시보드가 쓰는 Recording 규칙 이름이 모두 존재")
+        for p in probs:
+            check(False, p)
+    else:
+        print("  skip  helm/차트 저장소가 없어 기본 규칙·기본 대시보드 렌더 검사를 건너뜀(helm repo add prometheus-community 필요)")
+
+
 # --- 렌더링 ----------------------------------------------------------------------------------------------------------
 
 def render(env: str) -> tuple[list[dict], str, bool]:
@@ -720,6 +864,8 @@ def main() -> None:
     args = parser.parse_args()
     for env in ([args.env] if args.env else ENVS):
         check_env(env, args.print)
+    if not args.env:
+        check_observability()
     if not args.no_secret_scan:
         check_repo_secrets()
     print()

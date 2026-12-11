@@ -424,3 +424,53 @@ def test_general_pool_is_m7i_only_and_test_pods_target_the_pools():
     general_types = next(r["values"] for r in pool(objs, "general")["spec"]["template"]["spec"]["requirements"] if r["key"] == "node.kubernetes.io/instance-type")
     assert general_types == ["m7i-flex.large"]
     assert cr.test_pod_problems() == []
+
+
+# --- 관측성(R3) 검사 -------------------------------------------------------------------------------------------------
+
+def test_drop_name_patterns_only_name_based_rules():
+    rel = [
+        {"action": "drop", "sourceLabels": ["__name__", "le"], "regex": "(a|b)_bucket;(0.1|0.2)"},  # le 를 같이 보는 규칙은 이름 전체를 지우지 않는다
+        {"action": "drop", "sourceLabels": ["__name__"], "regex": "apiserver_request_body_size_bytes_bucket"},
+        {"action": "keep", "sourceLabels": ["__name__"], "regex": "x"},
+    ]
+    pats = cr.drop_name_patterns(rel)
+    assert len(pats) == 1 and pats[0].fullmatch("apiserver_request_body_size_bytes_bucket")
+
+
+def test_dropped_names_used_catches_exact_use_only():
+    pats = cr.drop_name_patterns([{"action": "drop", "sourceLabels": ["__name__"], "regex": "apiserver_response_sizes_bucket"}])
+    hits = cr.dropped_names_used(pats, {"d.json": 'histogram_quantile(0.9, rate(apiserver_response_sizes_bucket[5m]))'})
+    assert hits == ["d.json: apiserver_response_sizes_bucket"]
+    # 같은 이름의 _count/_sum, 접두어만 같은 이름은 지우지 않으므로 사용해도 된다
+    assert cr.dropped_names_used(pats, {"d.json": "rate(apiserver_response_sizes_count[5m]) apiserver_response_sizes_bucket_extra"}) == []
+
+
+def test_dropped_names_used_supports_prefix_pattern():
+    pats = cr.drop_name_patterns([{"action": "drop", "sourceLabels": ["__name__"], "regex": "karpenter_cloudprovider_instance_type_.*"}])
+    assert cr.dropped_names_used(pats, {"r.yaml": "karpenter_cloudprovider_instance_type_price_estimate > 1"})
+    assert cr.dropped_names_used(pats, {"r.yaml": "karpenter_nodeclaims_created_total"}) == []
+
+
+def test_alert_and_record_names():
+    doc = {"spec": {"groups": [{"rules": [{"alert": "A", "expr": "1"}, {"record": "pg:x", "expr": "1"}]}]}}
+    assert cr.alert_names(doc) == ["A"] and cr.record_names(doc) == {"pg:x"}
+
+
+def test_unknown_pg_rule_names():
+    texts = {"d.json": '"expr": "pg:node_count:count_by_pool_zone + pg:typo:name"'}
+    assert cr.unknown_pg_rule_names(texts, {"pg:node_count:count_by_pool_zone"}) == ["d.json: pg:typo:name"]
+
+
+def test_default_rule_gaps_counts_alerts_and_missing_records():
+    rule = {"kind": "PrometheusRule", "spec": {"groups": [{"rules": [{"record": "a:b:c"}, {"alert": "X"}]}]}}
+    dash = {"kind": "ConfigMap", "metadata": {"labels": {"grafana_dashboard": "1"}},
+            "data": {"d.json": 'sum(a:b:c) sum(missing_rule:x:y) :node_memory_MemAvailable_bytes:sum datasource:queryparam tcp:50'}}
+    alerts, missing = cr.default_rule_gaps([rule, dash])
+    assert alerts == 1
+    assert missing == [":node_memory_MemAvailable_bytes:sum", "missing_rule:x:y"]  # Grafana 변수·범례 문자열은 제외, 대문자·앞 콜론 이름은 통째로
+
+
+def test_observability_problems_clean_on_repo():
+    """현재 저장소 상태: Alertmanager 비활성, Alert Rule 12개 그대로, 지우는 지표 미사용, pg: 이름 정의됨."""
+    assert cr.observability_problems() == []

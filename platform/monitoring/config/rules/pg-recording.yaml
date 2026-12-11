@@ -1,0 +1,123 @@
+# Parking Guardian Recording Rule (R3, 2026-12-11). **대시보드 계산용**이며 알림이 아니다(알림 규칙 작성은 신규 프로젝트 소관, DECISIONS R-024).
+# Recording Rule 은 "자주 쓰는 계산을 미리 해서 새 시계열로 저장"하는 규칙이다. 대시보드가 매번 노드·Pod 를 join 하지 않고 이름 하나만 읽는다.
+# 이름 규칙: pg:<무엇>:<집계 방식>  (차트 기본 규칙의 level:metric:operation 관례를 따르되 접두어 pg: 로 우리 것임을 구분한다)
+#
+# 입력 지표는 모두 이미 수집 중이거나 R3-1 에서 켜는 것이다: kube_node_labels(KSM 허용 목록 필요), kube_node_status_*, kube_pod_*, container_cpu_cfs_*, pg_*.
+# apiserver 지표는 쓰지 않는다(R3 에서 일부 버킷을 지우므로 이 파일은 그 영향을 받지 않는다. check-render.py 가 교집합 0 을 검사한다).
+# 승인 웹훅이 꺼져 있어 적용 때 문법 검증이 없다 -> 커밋 전에 promtool check rules / test rules 로 검사한다(tests/pg-recording.test.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pg-platform-recording
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: parking-guardian
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    # ---- 노드 풀·AZ 기준 용량 ----
+    # pg:node_info 는 "노드 → 풀·존·인스턴스 유형" 대응표(값은 항상 1)다. 풀 이름은 우리가 붙인 pg/pool 라벨(general, inference)을 쓰고,
+    # 그 라벨이 없는 Managed Node Group 노드는 eks nodegroup 라벨이 있으면 pool="system" 으로 한다.
+    # KSM 은 허용 목록의 라벨을 노드에 없으면 빈 문자열로 내보낸다 -> 정규식 (.+) 는 값이 있을 때만 일치한다.
+    - name: pg.capacity
+      interval: 30s
+      rules:
+        - record: pg:node_info
+          expr: |
+            max by (node, pool, zone, instance_type) (
+              label_replace(
+                label_replace(
+                  label_replace(
+                    label_replace(kube_node_labels,
+                      "pool", "$1", "label_pg_pool", "(.+)"),
+                    "pool", "system", "label_eks_amazonaws_com_nodegroup", "(.+)"),
+                  "zone", "$1", "label_topology_kubernetes_io_zone", "(.+)"),
+                "instance_type", "$1", "label_node_kubernetes_io_instance_type", "(.+)")
+            )
+        - record: pg:node_count:count_by_pool_zone
+          expr: count by (pool, zone) (pg:node_info)
+        - record: pg:node_cpu_capacity_cores:sum_by_pool_zone
+          expr: sum by (pool, zone) (kube_node_status_capacity{resource="cpu"} * on (node) group_left (pool, zone) pg:node_info)
+        - record: pg:node_cpu_allocatable_cores:sum_by_pool
+          expr: sum by (pool) (kube_node_status_allocatable{resource="cpu"} * on (node) group_left (pool) pg:node_info)
+        - record: pg:node_memory_allocatable_bytes:sum_by_pool
+          expr: sum by (pool) (kube_node_status_allocatable{resource="memory"} * on (node) group_left (pool) pg:node_info)
+        # 풀별 Pod 요청 합계. Running 인 Pod 만 센다(끝난 Job Pod 의 요청이 남아 있는 것을 뺀다).
+        - record: pg:pod_cpu_requests_cores:sum_by_pool
+          expr: |
+            sum by (pool) (
+              kube_pod_container_resource_requests{resource="cpu"}
+                * on (namespace, pod) group_left () (kube_pod_status_phase{phase="Running"} == 1)
+                * on (node) group_left (pool) pg:node_info
+            )
+        - record: pg:pod_memory_requests_bytes:sum_by_pool
+          expr: |
+            sum by (pool) (
+              kube_pod_container_resource_requests{resource="memory"}
+                * on (namespace, pod) group_left () (kube_pod_status_phase{phase="Running"} == 1)
+                * on (node) group_left (pool) pg:node_info
+            )
+        # 클러스터 기준 vCPU 추정값 = 등록된 노드의 capacity 합. AWS 가 실제로 센 쿼터 사용량(AWS/Usage)과 다르다:
+        # 기동 중·종료 중인 인스턴스와 EKS 밖 인스턴스를 모른다. 실제 값은 aws cli 로 본다(METRICS_CATALOG.md).
+        - record: pg:cluster_vcpu_estimate:sum
+          expr: sum(kube_node_status_capacity{resource="cpu"})
+        # AZ·앱별 실행 중 Pod 수(R7 AZ 분산 확인용). app 은 Pod 이름 접두어에서 뽑는다.
+        - record: pg:pods_running:count_by_app_zone
+          expr: |
+            count by (app, zone) (
+              label_replace(
+                kube_pod_info{namespace="parking-guardian"}
+                  * on (namespace, pod) group_left () (kube_pod_status_phase{phase="Running"} == 1)
+                  * on (node) group_left (zone) pg:node_info,
+                "app", "$1", "pod", "(backend|frontend|relay|inference-worker)-.+")
+            )
+
+    # ---- Worker Pod 시작 구간(R2 콜드 스타트 분해와 같은 구간을 상시 기록) ----
+    # created → scheduled : Pod 가 노드에 놓일 때까지(Karpenter 노드 생성 대기 포함)
+    # scheduled → initialized : init 컨테이너·이미지 pull
+    # initialized → ready : 모델 로딩 + readiness
+    # 이름이 inference-worker 로 시작하는 Pod 만. ONNX Worker 를 따로 배포하면(R6-0) 접두어를 맞춰 규칙을 추가한다.
+    - name: pg.pod-startup
+      interval: 30s
+      rules:
+        - record: pg:worker_pod_pending_seconds
+          expr: |
+            max by (pod) (kube_pod_status_scheduled_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+              - on (pod) max by (pod) (kube_pod_created{namespace="parking-guardian",pod=~"inference-worker-.+"})
+        - record: pg:worker_pod_init_seconds
+          expr: |
+            max by (pod) (kube_pod_status_initialized_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+              - on (pod) max by (pod) (kube_pod_status_scheduled_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+        - record: pg:worker_pod_ready_seconds
+          expr: |
+            max by (pod) (kube_pod_status_ready_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+              - on (pod) max by (pod) (kube_pod_status_initialized_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+        - record: pg:worker_pod_total_seconds
+          expr: |
+            max by (pod) (kube_pod_status_ready_time{namespace="parking-guardian",pod=~"inference-worker-.+"})
+              - on (pod) max by (pod) (kube_pod_created{namespace="parking-guardian",pod=~"inference-worker-.+"})
+
+    # ---- 큐 지표의 신선도와 컨테이너 포화도 ----
+    # 큐 지표는 Relay 가 SQS API 로 조회해 내보낸다. Relay 가 죽거나 SQS 호출이 실패하면 값이 "마지막 값 그대로" 남을 수 있어,
+    # 마지막 성공 시각과의 차이로 "값이 얼마나 오래됐나"를 따로 본다(KEDA 장애·Relay 장애 구분에 쓴다).
+    - name: pg.freshness-saturation
+      interval: 30s
+      rules:
+        - record: pg:queue_depth_age_seconds:max
+          expr: time() - max(pg_queue_depth_last_success_timestamp_seconds)
+        - record: pg:relay_pass_age_seconds:max
+          expr: time() - max(pg_relay_last_pass_timestamp_seconds)
+        # 컨테이너 사용 지표 두 가지. **CPU 스로틀링 지표가 아니다.**
+        #  - CPU 요청 대비 사용률 = 실제 CPU 사용량 / 요청(requests). 1 을 넘으면 요청보다 더 쓰는 중. 스로틀링(limit 에 걸려 대기)과는 다른 개념이다.
+        #  - CPU 스로틀링(container_cpu_cfs_*)은 이 클러스터에 존재하지 않는다: CPU limit 이 하나도 없고, kubelet cAdvisor 원본에도 해당 계열이 없다(2026-12-11 확인).
+        #  - 메모리 working set / limit: 1 에 가까우면 OOM 위험.
+        # 우리 앱 네임스페이스만(시계열 수 제한).
+        - record: pg:container_cpu_request_utilization:rate5m
+          expr: |
+            sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="parking-guardian",container!=""}[5m]))
+              / sum by (pod, container) (kube_pod_container_resource_requests{namespace="parking-guardian",resource="cpu"})
+        - record: pg:container_memory_working_set_over_limit:ratio
+          expr: |
+            sum by (pod, container) (container_memory_working_set_bytes{namespace="parking-guardian",container!=""})
+              / sum by (pod, container) (kube_pod_container_resource_limits{namespace="parking-guardian",resource="memory"})

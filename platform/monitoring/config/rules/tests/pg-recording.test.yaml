@@ -1,0 +1,153 @@
+# promtool 단위 시험: pg-recording.yaml 의 Recording Rule 이 가짜 시계열로 기대한 값을 만드는지 본다(클러스터 무관).
+# 실행(rules/ 폴더에서):  python tests/extract_rules.py && promtool test rules tests/pg-recording.test.yaml
+rule_files:
+  - ../build/pg-rules.yaml
+evaluation_interval: 1m
+tests:
+  # --- 노드 풀·AZ 용량, 풀별 Pod 요청(Running 만), AZ 별 Pod 수 ---
+  # n1 = general 풀(2a), n2 = Managed Node Group(2c, pg/pool 라벨 없음 → system), n3 = inference 풀(2c)
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_labels{node="n1",label_pg_pool="general",label_karpenter_sh_nodepool="general",label_topology_kubernetes_io_zone="ap-northeast-2a",label_node_kubernetes_io_instance_type="m7i-flex.large",label_eks_amazonaws_com_nodegroup=""}'
+        values: '1x10'
+      - series: 'kube_node_labels{node="n2",label_pg_pool="",label_karpenter_sh_nodepool="",label_topology_kubernetes_io_zone="ap-northeast-2c",label_node_kubernetes_io_instance_type="m7i-flex.large",label_eks_amazonaws_com_nodegroup="pg-dev-main"}'
+        values: '1x10'
+      - series: 'kube_node_labels{node="n3",label_pg_pool="inference",label_karpenter_sh_nodepool="inference",label_topology_kubernetes_io_zone="ap-northeast-2c",label_node_kubernetes_io_instance_type="m7i-flex.large",label_eks_amazonaws_com_nodegroup=""}'
+        values: '1x10'
+      - series: 'kube_node_status_capacity{node="n1",resource="cpu"}'
+        values: '2x10'
+      - series: 'kube_node_status_capacity{node="n2",resource="cpu"}'
+        values: '2x10'
+      - series: 'kube_node_status_capacity{node="n3",resource="cpu"}'
+        values: '2x10'
+      - series: 'kube_node_status_allocatable{node="n1",resource="cpu"}'
+        values: '1.9x10'
+      - series: 'kube_node_status_allocatable{node="n3",resource="memory"}'
+        values: '7000000000x10'
+      # backend-1: Running, 컨테이너 2개(0.5 + 0.25 코어, n1). job-1: Succeeded(요청 1 코어, n1) → 합계에서 빠져야 한다.
+      - series: 'kube_pod_container_resource_requests{namespace="parking-guardian",pod="backend-1",container="backend",node="n1",resource="cpu"}'
+        values: '0.5x10'
+      - series: 'kube_pod_container_resource_requests{namespace="parking-guardian",pod="backend-1",container="sidecar",node="n1",resource="cpu"}'
+        values: '0.25x10'
+      - series: 'kube_pod_container_resource_requests{namespace="parking-guardian",pod="job-1",container="job",node="n1",resource="cpu"}'
+        values: '1x10'
+      - series: 'kube_pod_container_resource_requests{namespace="parking-guardian",pod="inference-worker-x",container="w",node="n3",resource="memory"}'
+        values: '3000000000x10'
+      - series: 'kube_pod_status_phase{namespace="parking-guardian",pod="backend-1",phase="Running"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{namespace="parking-guardian",pod="job-1",phase="Running"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{namespace="parking-guardian",pod="inference-worker-x",phase="Running"}'
+        values: '1x10'
+      - series: 'kube_pod_info{namespace="parking-guardian",pod="backend-1",node="n1"}'
+        values: '1x10'
+      - series: 'kube_pod_info{namespace="parking-guardian",pod="inference-worker-x",node="n3"}'
+        values: '1x10'
+    promql_expr_test:
+      - expr: pg:node_count:count_by_pool_zone
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:node_count:count_by_pool_zone{pool="general",zone="ap-northeast-2a"}', value: 1}
+          - {labels: 'pg:node_count:count_by_pool_zone{pool="system",zone="ap-northeast-2c"}', value: 1}
+          - {labels: 'pg:node_count:count_by_pool_zone{pool="inference",zone="ap-northeast-2c"}', value: 1}
+      - expr: pg:node_cpu_capacity_cores:sum_by_pool_zone
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:node_cpu_capacity_cores:sum_by_pool_zone{pool="general",zone="ap-northeast-2a"}', value: 2}
+          - {labels: 'pg:node_cpu_capacity_cores:sum_by_pool_zone{pool="system",zone="ap-northeast-2c"}', value: 2}
+          - {labels: 'pg:node_cpu_capacity_cores:sum_by_pool_zone{pool="inference",zone="ap-northeast-2c"}', value: 2}
+      - expr: pg:cluster_vcpu_estimate:sum
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:cluster_vcpu_estimate:sum', value: 6}
+      - expr: pg:node_cpu_allocatable_cores:sum_by_pool
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:node_cpu_allocatable_cores:sum_by_pool{pool="general"}', value: 1.9}
+      - expr: pg:node_memory_allocatable_bytes:sum_by_pool
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:node_memory_allocatable_bytes:sum_by_pool{pool="inference"}', value: 7000000000}
+      # 풀별 요청: general 은 backend-1 의 0.75 만(끝난 job-1 의 1 코어는 제외)
+      - expr: pg:pod_cpu_requests_cores:sum_by_pool
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:pod_cpu_requests_cores:sum_by_pool{pool="general"}', value: 0.75}
+      - expr: pg:pod_memory_requests_bytes:sum_by_pool
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:pod_memory_requests_bytes:sum_by_pool{pool="inference"}', value: 3000000000}
+      - expr: pg:pods_running:count_by_app_zone
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:pods_running:count_by_app_zone{app="backend",zone="ap-northeast-2a"}', value: 1}
+          - {labels: 'pg:pods_running:count_by_app_zone{app="inference-worker",zone="ap-northeast-2c"}', value: 1}
+
+  # --- Worker Pod 시작 구간: created 1000 → scheduled 1040 → initialized 1050 → ready 1065 (단위: 초) ---
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_created{namespace="parking-guardian",pod="inference-worker-abc"}'
+        values: '1000x10'
+      - series: 'kube_pod_status_scheduled_time{namespace="parking-guardian",pod="inference-worker-abc"}'
+        values: '1040x10'
+      - series: 'kube_pod_status_initialized_time{namespace="parking-guardian",pod="inference-worker-abc"}'
+        values: '1050x10'
+      - series: 'kube_pod_status_ready_time{namespace="parking-guardian",pod="inference-worker-abc"}'
+        values: '1065x10'
+      # 다른 Deployment 는 규칙 대상이 아니다
+      - series: 'kube_pod_created{namespace="parking-guardian",pod="backend-1"}'
+        values: '500x10'
+      - series: 'kube_pod_status_scheduled_time{namespace="parking-guardian",pod="backend-1"}'
+        values: '501x10'
+    promql_expr_test:
+      - expr: pg:worker_pod_pending_seconds
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:worker_pod_pending_seconds{pod="inference-worker-abc"}', value: 40}
+      - expr: pg:worker_pod_init_seconds
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:worker_pod_init_seconds{pod="inference-worker-abc"}', value: 10}
+      - expr: pg:worker_pod_ready_seconds
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:worker_pod_ready_seconds{pod="inference-worker-abc"}', value: 15}
+      - expr: pg:worker_pod_total_seconds
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:worker_pod_total_seconds{pod="inference-worker-abc"}', value: 65}
+
+  # --- 큐 지표 신선도 + 컨테이너 포화도 ---
+  # eval 5m = 300초. 마지막 성공 시각 120(큐), 150(Relay 순회) → 나이 180초, 150초.
+  # CPU: 사용량 초당 0.5 코어(카운터 30초씩 증가/분) / 요청 1 코어 → 0.5.  메모리: 작업 집합 300 / limit 400 → 0.75
+  - interval: 1m
+    input_series:
+      - series: 'pg_queue_depth_last_success_timestamp_seconds{pod="relay-1"}'
+        values: '120x10'
+      - series: 'pg_relay_last_pass_timestamp_seconds{pod="relay-1"}'
+        values: '150x10'
+      - series: 'container_cpu_usage_seconds_total{namespace="parking-guardian",pod="inference-worker-x",container="w"}'
+        values: '0+30x10'
+      - series: 'kube_pod_container_resource_requests{namespace="parking-guardian",pod="inference-worker-x",container="w",resource="cpu"}'
+        values: '1x10'
+      - series: 'container_memory_working_set_bytes{namespace="parking-guardian",pod="inference-worker-x",container="w"}'
+        values: '300x10'
+      - series: 'kube_pod_container_resource_limits{namespace="parking-guardian",pod="inference-worker-x",container="w",resource="memory"}'
+        values: '400x10'
+    promql_expr_test:
+      - expr: pg:queue_depth_age_seconds:max
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:queue_depth_age_seconds:max', value: 180}
+      - expr: pg:relay_pass_age_seconds:max
+        eval_time: 5m
+        exp_samples:
+          - {labels: 'pg:relay_pass_age_seconds:max', value: 150}
+      - expr: pg:container_cpu_request_utilization:rate5m
+        eval_time: 6m
+        exp_samples:
+          - {labels: 'pg:container_cpu_request_utilization:rate5m{pod="inference-worker-x",container="w"}', value: 0.5}
+      - expr: pg:container_memory_working_set_over_limit:ratio
+        eval_time: 6m
+        exp_samples:
+          - {labels: 'pg:container_memory_working_set_over_limit:ratio{pod="inference-worker-x",container="w"}', value: 0.75}
