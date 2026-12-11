@@ -3,9 +3,9 @@
 loki:
   storage:
     bucketNames:
-      chunks: pg-dev-loki-REPLACE_ME
-      ruler: pg-dev-loki-REPLACE_ME
-      admin: pg-dev-loki-REPLACE_ME
+      chunks: pg-dev-loki-130210681463
+      ruler: pg-dev-loki-130210681463
+      admin: pg-dev-loki-130210681463
   limits_config:
     retention_period: 168h # 일반 로그 7일
     retention_stream:
