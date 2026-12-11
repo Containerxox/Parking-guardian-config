@@ -38,6 +38,23 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      # 노드 분리(R2, 엄격 분리): 이 Pod 는 NodePool general 의 노드에서만 실행된다. 시스템 Managed Node Group 에는 놓이지 않는다.
+      #   nodeAffinity(필수)가 "general 노드로만" 을 정하고, toleration 이 그 노드의 taint(pg/pool=general:NoSchedule)를 통과시킨다. 둘 중 하나만 있으면 안 된다:
+      #   toleration 만 있으면 시스템 노드에도 놓일 수 있고, nodeAffinity 만 있으면 taint 때문에 어디에도 놓이지 못한다.
+      #   노드는 Pod 가 Pending 이 되면 Karpenter 가 만든다(platform/karpenter-config). scripts/check-render.py 가 모든 Pod 에 이 쌍이 있는지 검사한다.
+      tolerations:
+        - key: pg/pool
+          operator: Equal
+          value: general
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: pg/pool
+                    operator: In
+                    values: [general]
       containers:
         - name: migrate
           image: parking-guardian/backend:placeholder # images: + replacements 가 채운다(backend Deployment 와 같은 규칙)

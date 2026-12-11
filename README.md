@@ -46,7 +46,7 @@ scripts/                  export-config-env.py(Terraform 출력 → config.env),
 | frontend | 1 | 2 |
 | PDB | 없음(Pod 1개면 드레인을 막는다) | backend, frontend |
 | AZ 분산 | 가능하면(ScheduleAnyway) | 필수(DoNotSchedule) |
-| Worker(KEDA) | 0~1 | 1~2 |
+| Worker(KEDA) | 0~3 | 1~2 |
 | 데모 데이터(`SEED_DEMO_DATA`) | 1 | 0 |
 
 수치는 설계상의 시작값이며 측정으로 정한 값이 아닙니다(Stage 8 에서 부하 측정으로 조정). Pod 를 여러 AZ 에 분산하는 것만으로 전체 시스템의 고가용성이 보장되지는 않습니다(DB, NAT 등은 별개).
