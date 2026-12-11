@@ -733,6 +733,8 @@ def loki_config_problems(env: str, common: dict, per_env: dict, grafana: dict) -
         problems.append("compactor.retention_enabled=true 와 delete_request_store=s3 가 필요하다(보존 삭제)")
     if (loki.get("limits_config") or {}).get("discover_log_levels") is not False:
         problems.append("limits_config.discover_log_levels 가 false 가 아니다(Alloy 가 level 을 정한다)")
+    if (loki.get("limits_config") or {}).get("discover_service_name") != []:
+        problems.append("limits_config.discover_service_name 이 [] 가 아니다(Loki 가 service_name 라벨을 자동으로 추가해 인덱스 라벨이 5개가 된다)")
     if not (loki.get("ingester") or {}).get("wal", {}).get("flush_on_shutdown"):
         problems.append("ingester.wal.flush_on_shutdown 이 true 가 아니다(롤링 재시작에서 로그 보호)")
     # 환경 값

@@ -48,6 +48,7 @@ loki:
     volume_enabled: true
     allow_structured_metadata: true # job_id·event_id 등은 라벨이 아니라 structured metadata (스키마 v13 + TSDB)
     discover_log_levels: false # Alloy 가 level 을 정규화해 라벨로 만든다. Loki 가 같은 이름의 level 메타데이터를 또 만들어 충돌하지 않게 끈다
+    discover_service_name: [] # Loki 3.x 는 app 등에서 service_name 라벨을 자동으로 만든다. 인덱스 라벨은 namespace·app·container·level 4개만 쓴다(2026-12-11 실클러스터에서 5개로 확인)
     max_label_names_per_series: 8
     max_global_streams_per_user: 2000 # 라벨 폭주 방지(예상 스트림 수 50~100)
   compactor:

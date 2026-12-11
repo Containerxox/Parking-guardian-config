@@ -597,6 +597,7 @@ def test_alloy_experimental_wal_is_caught_but_comment_is_not():
     (lambda c, p, g: c["singleBinary"]["persistence"].__setitem__("whenDeleted", "Delete"), "Retain"),
     (lambda c, p, g: c["loki"]["compactor"].__setitem__("retention_enabled", False), "retention_enabled"),
     (lambda c, p, g: c["loki"]["limits_config"].__setitem__("discover_log_levels", True), "discover_log_levels"),
+    (lambda c, p, g: c["loki"]["limits_config"].pop("discover_service_name"), "service_name"),
     (lambda c, p, g: p["loki"]["limits_config"].__setitem__("retention_period", "24h"), "retention_period"),
     (lambda c, p, g: p["loki"]["limits_config"]["retention_stream"][0].__setitem__("period", "24h"), "retention_stream"),
     (lambda c, p, g: p["singleBinary"]["persistence"].__setitem__("size", "1Gi"), "PVC"),

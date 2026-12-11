@@ -78,12 +78,17 @@ def check_loki() -> None:
 # ---------------------------------------------------------------- 2. Alloy 정적
 def check_alloy_static() -> None:
     print("2. Alloy 설정 (validate, fmt --test)")
-    for f in sorted(ALLOY_DIR.glob("*.alloy")):
-        base = ["docker", "run", "--rm", "--network", "none", "--read-only", "-e", "NODE_NAME=testnode", "-v", mount(ALLOY_DIR), ALLOY_IMAGE]
-        v = run(base + ["validate", f"/cfg/{f.name}"])
-        ok(f"{f.name}: alloy validate", v.returncode == 0, (v.stdout + v.stderr)[-300:])
-        t = run(base + ["fmt", "--test", f"/cfg/{f.name}"])
-        ok(f"{f.name}: alloy fmt --test", t.returncode == 0, "alloy fmt 로 서식을 맞춘다")
+    # 윈도 작업 폴더는 CRLF 일 수 있다(git autocrlf). Argo CD 는 리눅스에서 LF 로 받으므로 LF 로 정규화한 사본으로 검사한다
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        for f in sorted(ALLOY_DIR.glob("*.alloy")):
+            (d / f.name).write_bytes(f.read_bytes().replace(b"\r\n", b"\n"))
+        for f in sorted(d.glob("*.alloy")):
+            base = ["docker", "run", "--rm", "--network", "none", "--read-only", "-e", "NODE_NAME=testnode", "-v", mount(d), ALLOY_IMAGE]
+            v = run(base + ["validate", f"/cfg/{f.name}"])
+            ok(f"{f.name}: alloy validate", v.returncode == 0, (v.stdout + v.stderr)[-300:])
+            t = run(base + ["fmt", "--test", f"/cfg/{f.name}"])
+            ok(f"{f.name}: alloy fmt --test", t.returncode == 0, "alloy fmt 로 서식을 맞춘다")
 
 
 # ---------------------------------------------------------------- 3. 기능
