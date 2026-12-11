@@ -1,0 +1,1101 @@
+{
+ "uid": "pg-overview",
+ "title": "01 Overview",
+ "description": "서비스가 정상인지 한눈에 본다. 원인 분석은 02 Inference & Autoscaling, 03 Infrastructure, 04 Logs.",
+ "tags": [
+  "parking-guardian"
+ ],
+ "timezone": "Asia/Seoul",
+ "editable": true,
+ "graphTooltip": 1,
+ "refresh": "30s",
+ "time": {
+  "from": "now-1h",
+  "to": "now"
+ },
+ "schemaVersion": 39,
+ "version": 1,
+ "panels": [
+  {
+   "type": "stat",
+   "title": "API 요청/s",
+   "description": "Backend 가 처리한 전체 HTTP 요청(헬스체크 제외). 값 0 은 요청이 없는 것, No data 는 Backend 지표를 못 읽는 것이다.",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", route!~\".*/(healthz|readyz)\"}[2m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"}))",
+     "legendFormat": "요청/s",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "min": 0,
+     "decimals": 2,
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "area",
+    "colorMode": "none",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 1
+  },
+  {
+   "type": "stat",
+   "title": "사진 접수 응답 p95",
+   "description": "장비가 사진을 올리고 202 를 받기까지(S3 저장 + DB 기록 + SQS 발행 시도). AI 판정 시간은 포함하지 않는다. 요청이 없으면 No data.",
+   "gridPos": {
+    "x": 6,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"parking-guardian\",route=\"/api/v1/device/detection-jobs\"}[5m])))",
+     "legendFormat": "p95",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "min": 0,
+     "decimals": 2,
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "area",
+    "colorMode": "none",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 2
+  },
+  {
+   "type": "stat",
+   "title": "HTTP 성공률",
+   "description": "1 - 5xx 비율(5분, 헬스체크 제외). 4xx 는 클라이언트 요청 문제라 성공으로 센다. 99% 이상이 정상.",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "1 - ((sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"5..\", route!~\".*/(healthz|readyz)\"}[5m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"})) / sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", route!~\".*/(healthz|readyz)\"}[5m])))",
+     "legendFormat": "성공률",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "thresholds"
+     },
+     "min": 0,
+     "decimals": 2,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "green",
+        "value": 0.99
+       }
+      ]
+     },
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "background",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 3
+  },
+  {
+   "type": "stat",
+   "title": "5xx 오류율",
+   "description": "서버 오류 비율(5분). 0.01(1%) 이상이면 빨강.",
+   "gridPos": {
+    "x": 18,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"5..\", route!~\".*/(healthz|readyz)\"}[5m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"})) / sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", route!~\".*/(healthz|readyz)\"}[5m]))",
+     "legendFormat": "5xx",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "thresholds"
+     },
+     "min": 0,
+     "decimals": 2,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 0.01
+       }
+      ]
+     },
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "background",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 4
+  },
+  {
+   "type": "stat",
+   "title": "컴포넌트 상태",
+   "description": "Deployment 가 목표 개수만큼 Ready 면 정상. Inference Worker 는 평소 0개(KEDA scale-to-zero)라서 목표 0 + 큐 비었음은 '유휴(정상)', 목표 0 인데 큐에 작업이 있으면 '확장 대기'. 지표가 없으면 No data.",
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 9,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=\"backend\"} >= bool on(namespace,deployment) kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"backend\"}",
+     "legendFormat": "Backend",
+     "refId": "A"
+    },
+    {
+     "expr": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=\"frontend\"} >= bool on(namespace,deployment) kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"frontend\"}",
+     "legendFormat": "Frontend",
+     "refId": "B"
+    },
+    {
+     "expr": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=\"relay\"} >= bool on(namespace,deployment) kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"relay\"}",
+     "legendFormat": "Relay",
+     "refId": "C"
+    },
+    {
+     "expr": "((kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"inference-worker\"} == 0) * 0 + 2) and on() (max(pg_queue_messages{queue=\"main\",state=\"visible\"}) == 0) or ((kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"inference-worker\"} == 0) * 0 + 3) and on() (max(pg_queue_messages{queue=\"main\",state=\"visible\"}) > 0) or (kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=\"inference-worker\"} >= bool on(namespace,deployment) kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=\"inference-worker\"})",
+     "legendFormat": "Inference Worker",
+     "refId": "D"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "min": 0,
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "0": {
+         "text": "이상",
+         "color": "red",
+         "index": 0
+        },
+        "1": {
+         "text": "정상",
+         "color": "green",
+         "index": 1
+        },
+        "2": {
+         "text": "유휴(정상)",
+         "color": "blue",
+         "index": 2
+        },
+        "3": {
+         "text": "확장 대기",
+         "color": "yellow",
+         "index": 3
+        }
+       }
+      }
+     ],
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "background",
+    "textMode": "value_and_name",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 5
+  },
+  {
+   "type": "stat",
+   "title": "SQS 메인 큐",
+   "description": "Relay 가 SQS API 로 조회한 값. 값이 오래됐는지는 02 의 '큐 지표 갱신 상태'에서 본다.",
+   "gridPos": {
+    "x": 9,
+    "y": 4,
+    "w": 7,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "max(pg_queue_messages{queue=\"main\",state=\"visible\"})",
+     "legendFormat": "대기",
+     "refId": "A"
+    },
+    {
+     "expr": "max(pg_queue_messages{queue=\"main\",state=\"not_visible\"})",
+     "legendFormat": "처리 중",
+     "refId": "B"
+    },
+    {
+     "expr": "max(pg_queue_messages{queue=\"main\",state=\"delayed\"})",
+     "legendFormat": "지연",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "min": 0,
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "none",
+    "textMode": "value_and_name",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 6
+  },
+  {
+   "type": "stat",
+   "title": "DLQ 메시지",
+   "description": "0 이어야 한다. 1 이상이면 처리에 영구 실패한 작업이 있다(02 에서 DB 의 dead_lettered 와 비교).",
+   "gridPos": {
+    "x": 16,
+    "y": 4,
+    "w": 4,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "sum(max by (state)(pg_queue_messages{queue=\"dlq\"}))",
+     "legendFormat": "DLQ",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "thresholds"
+     },
+     "min": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "background",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 7
+  },
+  {
+   "type": "stat",
+   "title": "가장 오래된 미완료 작업",
+   "description": "DB 기준 아직 판정이 끝나지 않은 작업 중 가장 오래된 것의 나이. 30초 이상이면 노랑(기존 알림 규칙 PGPipelineOldestJobAge 와 같은 기준).",
+   "gridPos": {
+    "x": 20,
+    "y": 4,
+    "w": 4,
+    "h": 4
+   },
+   "targets": [
+    {
+     "expr": "max(pg_oldest_open_job_age_seconds)",
+     "legendFormat": "나이",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "thresholds"
+     },
+     "min": 0,
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "yellow",
+        "value": 30
+       }
+      ]
+     },
+     "noValue": "No data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "graphMode": "none",
+    "colorMode": "background",
+    "textMode": "auto",
+    "justifyMode": "center"
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 8
+  },
+  {
+   "type": "timeseries",
+   "title": "API 요청량 (경로 그룹별)",
+   "description": "장비가 보내는 사진 접수·Heartbeat 와 관리자 화면이 부르는 API 를 나눠서 본다.",
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route=\"/api/v1/device/detection-jobs\"}[2m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"}))",
+     "legendFormat": "사진 접수",
+     "refId": "A"
+    },
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route=\"/api/v1/device/heartbeat\"}[2m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"}))",
+     "legendFormat": "Heartbeat",
+     "refId": "B"
+    },
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\"/api/v1/device/.*|.*/healthz|.*/readyz|unmatched\"}[2m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"}))",
+     "legendFormat": "관리자 API",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "사진 접수"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6834"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Heartbeat"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#1baf7a"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "관리자 API"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 9
+  },
+  {
+   "type": "timeseries",
+   "title": "API 응답 시간 p95 (경로 그룹별)",
+   "description": "p95 = 요청 100개 중 95개가 이 시간 안에 끝난다. 요청이 없는 구간은 값이 비는 것이 정상이다(0 이 아니다).",
+   "gridPos": {
+    "x": 12,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"parking-guardian\",route=\"/api/v1/device/detection-jobs\"}[2m])))",
+     "legendFormat": "사진 접수 p95",
+     "refId": "A"
+    },
+    {
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"parking-guardian\",route=\"/api/v1/device/heartbeat\"}[2m])))",
+     "legendFormat": "Heartbeat p95",
+     "refId": "B"
+    },
+    {
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"parking-guardian\",route!~\"/api/v1/device/.*|.*/healthz|.*/readyz|unmatched\"}[2m])))",
+     "legendFormat": "관리자 API p95",
+     "refId": "C"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 3
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "사진 접수 p95"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6834"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Heartbeat p95"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#1baf7a"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "관리자 API p95"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2a78d6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 10
+  },
+  {
+   "type": "timeseries",
+   "title": "HTTP 오류율 (5xx / 4xx)",
+   "description": "5xx 는 서버 문제, 4xx 는 요청 문제(인증 만료·잘못된 입력 등). 라우트별 내역은 아래 '오류 상세'.",
+   "gridPos": {
+    "x": 0,
+    "y": 16,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"5..\", route!~\".*/(healthz|readyz)\"}[5m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"})) / sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", route!~\".*/(healthz|readyz)\"}[5m]))",
+     "legendFormat": "5xx",
+     "refId": "A"
+    },
+    {
+     "expr": "(sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"4..\", route!~\".*/(healthz|readyz)\"}[5m]))) or on() (0 * max(up{job=\"parking-guardian/backend\"})) / sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", route!~\".*/(healthz|readyz)\"}[5m]))",
+     "legendFormat": "4xx",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0,
+     "decimals": 2
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "5xx"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d03b3b"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "4xx"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eda100"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "mean",
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 11
+  },
+  {
+   "type": "timeseries",
+   "title": "작업 상태 (DB)",
+   "description": "pending_publish → queued → processing → done 으로 흐른다. pending_publish 가 쌓이면 SQS 발행이 막힌 것, dead_lettered 가 있으면 영구 실패.",
+   "gridPos": {
+    "x": 12,
+    "y": 16,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "expr": "max by (status)(pg_jobs)",
+     "legendFormat": "{{status}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "palette-classic-by-name",
+      "fixedColor": "#2a78d6"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 35,
+      "pointSize": 4,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      },
+      "thresholdsStyle": {
+       "mode": "off"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "max",
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "id": 12
+  },
+  {
+   "type": "row",
+   "title": "오류 상세",
+   "collapsed": true,
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 24,
+    "h": 1
+   },
+   "panels": [
+    {
+     "type": "timeseries",
+     "title": "5xx / 4xx (경로별, req/s)",
+     "description": "오류가 어느 경로에서 나는지. 시리즈가 없으면 그 코드가 한 번도 나오지 않은 것이다.",
+     "gridPos": {
+      "x": 0,
+      "y": 25,
+      "w": 12,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"5..\", route!~\".*/(healthz|readyz)\"}[2m]))",
+       "legendFormat": "5xx {{route}}",
+       "refId": "A"
+      },
+      {
+       "expr": "sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\", status=~\"4..\", route!~\".*/(healthz|readyz)\"}[2m]))",
+       "legendFormat": "4xx {{route}}",
+       "refId": "B"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "reqps",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 3
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "5xx {{route}}"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#d03b3b"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byName",
+         "options": "4xx {{route}}"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#eda100"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "max",
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 14
+    },
+    {
+     "type": "timeseries",
+     "title": "처리 중인 요청 수 (Backend 전체)",
+     "description": "동시에 처리 중인 요청. 계속 높으면 Backend 가 포화 상태다.",
+     "gridPos": {
+      "x": 12,
+      "y": 25,
+      "w": 12,
+      "h": 8
+     },
+     "targets": [
+      {
+       "expr": "sum(http_requests_in_flight{namespace=\"parking-guardian\"})",
+       "legendFormat": "in flight",
+       "refId": "A"
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "short",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "#2a78d6"
+       },
+       "custom": {
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "pointSize": 4,
+        "showPoints": "never",
+        "spanNulls": true,
+        "stacking": {
+         "mode": "none"
+        },
+        "thresholdsStyle": {
+         "mode": "off"
+        }
+       },
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": []
+     },
+     "options": {
+      "legend": {
+       "displayMode": "table",
+       "placement": "bottom",
+       "calcs": [
+        "mean",
+        "max",
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "desc"
+      }
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "id": 15
+    }
+   ],
+   "id": 13
+  }
+ ],
+ "templating": {
+  "list": []
+ },
+ "annotations": {
+  "list": []
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "title": "Parking Guardian",
+   "tags": [
+    "parking-guardian"
+   ],
+   "asDropdown": false,
+   "includeVars": false,
+   "keepTime": true,
+   "icon": "external link"
+  }
+ ]
+}

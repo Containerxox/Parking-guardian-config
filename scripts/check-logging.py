@@ -175,13 +175,16 @@ def build_test_alloy() -> str:
 
 
 def dashboard_loki_queries() -> list[str]:
-    """logs-tracing.json 의 Loki 질의(변수는 값으로 치환). 문법 오류면 Loki 가 HTTP 400 을 돌려준다."""
-    dash = json.loads((ROOT / "platform/monitoring/config/dashboards/logs-tracing.json").read_text(encoding="utf-8"))
+    """logs.json 의 Loki 질의(변수는 값으로 치환). 문법 오류면 Loki 가 HTTP 400 을 돌려준다."""
+    dash = json.loads((ROOT / "platform/monitoring/config/dashboards/logs.json").read_text(encoding="utf-8"))
     out = []
     for p in dash["panels"]:
         if (p.get("datasource") or {}).get("type") == "loki":
             for tg in p["targets"]:
-                out.append(tg["expr"].replace("$__interval", "1m").replace("$job_id", ".+").replace("$event_id", ".+").replace("$session_id", ".+"))
+                e = tg["expr"].replace("$__interval", "1m")
+                for v in ("namespace", "app", "container", "level", "job_id", "event_id", "session_id", "request_id"):
+                    e = e.replace("$" + v, ".+")
+                out.append(e.replace("$search", ""))
     return out
 
 

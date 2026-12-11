@@ -25,6 +25,7 @@ prod 는 인프라를 아직 만들지 않아 overlays/prod/env/config.env 가 �
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -627,6 +628,63 @@ def podmonitor_gitops_problems(docs: list[dict], dashboard_texts: dict[str, str]
     return problems, patterns
 
 
+EXPECTED_DASHBOARDS = {  # 파일 -> (uid, 제목). 2026-12-11 재구성: 폴더 하나, 대시보드 4개
+    "overview.json": ("pg-overview", "01 Overview"),
+    "inference-autoscaling.json": ("pg-inference-autoscaling", "02 Inference & Autoscaling"),
+    "infrastructure.json": ("pg-infrastructure", "03 Infrastructure"),
+    "logs.json": ("pg-logs", "04 Logs"),
+}
+DASH_FOLDER = "Parking Guardian"
+
+
+def all_dashboard_panels(dash: dict) -> list[dict]:
+    out = []
+    for p in dash.get("panels", []):
+        out.append(p)
+        out += p.get("panels", [])
+    return out
+
+
+def dashboard_design_problems() -> list[str]:
+    """대시보드 4개 구조: 파일·uid·제목·태그·새로고침·시간 범위, 패널 id 중복 없음, 접힌 Row, 폴더 어노테이션 1개."""
+    problems: list[str] = []
+    files = {f.name for f in DASH_DIR.glob("*.json")}
+    if files != set(EXPECTED_DASHBOARDS):
+        problems.append(f"대시보드 JSON 파일이 4개가 아니다: 차이 {sorted(files ^ set(EXPECTED_DASHBOARDS))}")
+    for name, (uid, title) in EXPECTED_DASHBOARDS.items():
+        f = DASH_DIR / name
+        if not f.exists():
+            continue
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("uid") != uid or d.get("title") != title:
+            problems.append(f"{name}: uid/title 이 다르다({d.get('uid')}, {d.get('title')})")
+        if d.get("tags") != ["parking-guardian"]:
+            problems.append(f"{name}: 태그는 parking-guardian 하나여야 한다({d.get('tags')})")
+        if d.get("refresh") != "30s" or (d.get("time") or {}).get("from") != "now-1h":
+            problems.append(f"{name}: 새로고침 30s·시간 범위 now-1h 가 아니다")
+        if re.search(r"phase|r3|r4", d.get("title", ""), re.I):
+            problems.append(f"{name}: 제목에 phase/r3/r4 가 들어 있다")
+        ids = [p["id"] for p in all_dashboard_panels(d)]
+        if len(ids) != len(set(ids)):
+            problems.append(f"{name}: 패널 id 가 중복된다")
+        for p in d["panels"]:
+            if p["type"] == "row" and p.get("collapsed") and not p.get("panels"):
+                problems.append(f"{name}: 접힌 Row '{p['title']}' 에 패널이 없다")
+            if p["type"] == "row" and not p.get("collapsed") and p.get("panels"):
+                problems.append(f"{name}: 펼친 Row '{p['title']}' 에 중첩 패널이 있다(접힘 상태와 어긋남)")
+    uids = [json.loads((DASH_DIR / n).read_text(encoding="utf-8"))["uid"] for n in files & set(EXPECTED_DASHBOARDS)]
+    if len(uids) != len(set(uids)):
+        problems.append("대시보드 uid 가 중복된다")
+    kz = yaml.safe_load((MON / "config" / "kustomization.yaml").read_text(encoding="utf-8"))
+    ann = ((kz.get("generatorOptions") or {}).get("annotations") or {}).get("grafana_folder")
+    if ann != DASH_FOLDER:
+        problems.append(f"grafana_folder 어노테이션이 '{DASH_FOLDER}' 가 아니다({ann})")
+    gens = kz.get("configMapGenerator") or []
+    if len(gens) != 4 or any("options" in g for g in gens):
+        problems.append("configMapGenerator 는 4개여야 하고 개별 폴더 재정의(options)가 없어야 한다")
+    return problems
+
+
 def observability_problems() -> list[str]:
     problems: list[str] = []
     mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
@@ -652,6 +710,7 @@ def observability_problems() -> list[str]:
     pm_docs = [d for d in yaml.safe_load_all(PODMONITOR_FILE.read_text(encoding="utf-8")) if d] if PODMONITOR_FILE.exists() else []
     pm_problems, pm_patterns = podmonitor_gitops_problems(pm_docs, {k: v for k, v in own.items() if k.endswith(".json") or k.endswith(".yaml")})
     problems += pm_problems
+    problems += dashboard_design_problems()
     # 지표 이름만으로는 어느 job 의 것인지 구분할 수 없다. apiserver·Karpenter 의 drop 규칙은 해당 지표를 쓰는 대시보드에만 적용하고,
     # Argo CD·ESO 대시보드(gitops-secrets.json)는 위 PodMonitor 의 자체 규칙으로만 검사한다(같은 이름의 controller_runtime_* 가 ESO 에서는 유지되므로).
     own_without_gitops = {k: v for k, v in own.items() if not k.endswith("gitops-secrets.json")}

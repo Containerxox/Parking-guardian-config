@@ -668,3 +668,56 @@ def test_dev_placeholder_bucket_is_rejected_but_prod_is_allowed():
     for k in ("chunks", "ruler", "admin"):
         prod["loki"]["storage"]["bucketNames"][k] = "pg-prod-loki-REPLACE_ME"
     assert cr.loki_config_problems("prod", common, prod, grafana) == []
+
+
+# --- 대시보드 4개 구조 검사 (2026-12-11 재구성) ----------------------------------------------------------------------
+
+def _dash_copy(tmp_path, monkeypatch):
+    import json
+    import shutil
+    for f in cr.DASH_DIR.glob("*.json"):
+        shutil.copy(f, tmp_path / f.name)
+    monkeypatch.setattr(cr, "DASH_DIR", tmp_path)
+    return json
+
+
+def test_dashboard_design_passes_for_repo():
+    assert cr.dashboard_design_problems() == []
+
+
+@pytest.mark.parametrize("key,value,expect", [
+    ("tags", ["parking-guardian", "phase2"], "태그"),
+    ("refresh", "10s", "새로고침"),
+    ("title", "01 Overview (Phase 2)", "uid/title"),
+])
+def test_dashboard_design_catches_bad_metadata(tmp_path, monkeypatch, key, value, expect):
+    json = _dash_copy(tmp_path, monkeypatch)
+    f = tmp_path / "overview.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    d[key] = value
+    f.write_text(json.dumps(d), encoding="utf-8")
+    assert any(expect in p for p in cr.dashboard_design_problems())
+
+
+def test_dashboard_design_catches_duplicate_panel_id_and_extra_file(tmp_path, monkeypatch):
+    json = _dash_copy(tmp_path, monkeypatch)
+    f = tmp_path / "logs.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    d["panels"][1]["id"] = d["panels"][0]["id"]
+    f.write_text(json.dumps(d), encoding="utf-8")
+    (tmp_path / "old-phase2.json").write_text("{}", encoding="utf-8")
+    probs = cr.dashboard_design_problems()
+    assert any("id 가 중복" in p for p in probs)
+    assert any("4개가 아니다" in p for p in probs)
+
+
+def test_dashboard_design_catches_collapsed_row_mismatch(tmp_path, monkeypatch):
+    json = _dash_copy(tmp_path, monkeypatch)
+    f = tmp_path / "infrastructure.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    for p in d["panels"]:
+        if p["type"] == "row" and p["collapsed"]:
+            p["panels"] = []
+            break
+    f.write_text(json.dumps(d), encoding="utf-8")
+    assert any("접힌 Row" in p for p in cr.dashboard_design_problems())
