@@ -474,3 +474,42 @@ def test_default_rule_gaps_counts_alerts_and_missing_records():
 def test_observability_problems_clean_on_repo():
     """현재 저장소 상태: Alertmanager 비활성, Alert Rule 12개 그대로, 지우는 지표 미사용, pg: 이름 정의됨."""
     assert cr.observability_problems() == []
+
+
+# --- R3-6: PodMonitor(Argo CD·ESO) 검사 ---------------------------------------------------------------------------
+
+def _pm(name="argocd", ns="argocd", labels=None, regex="grpc_server_.*", port="metrics"):
+    return {"kind": "PodMonitor", "metadata": {"name": name},
+            "spec": {"namespaceSelector": {"matchNames": [ns]}, "selector": {"matchLabels": labels or {"a": "b"}},
+                     "podMetricsEndpoints": [{"port": port, "metricRelabelings": [{"action": "drop", "sourceLabels": ["__name__"], "regex": regex}]}]}}
+
+
+def test_podmonitor_clean_case():
+    probs, pats = cr.podmonitor_gitops_problems([_pm()], {"d.json": "argocd_app_info"})
+    assert probs == [] and len(pats) == 1
+
+
+def test_podmonitor_dropped_metric_used_by_dashboard_is_caught():
+    probs, _ = cr.podmonitor_gitops_problems([_pm(regex="argocd_app_info")], {"d.json": "sum(argocd_app_info)"})
+    assert any("argocd_app_info" in p for p in probs)
+
+
+def test_podmonitor_without_namespace_or_selector_is_caught():
+    bad = _pm(); bad["spec"]["namespaceSelector"] = {}
+    probs, _ = cr.podmonitor_gitops_problems([bad], {})
+    assert any("namespaceSelector" in p for p in probs)
+
+
+def test_podmonitor_duplicate_scrape_of_same_namespace_port_is_caught():
+    probs, _ = cr.podmonitor_gitops_problems([_pm("a"), _pm("b", labels={"c": "d"})], {})
+    assert any("중복" in p for p in probs)
+
+
+def test_podmonitor_file_rejects_non_podmonitor_kinds():
+    probs, _ = cr.podmonitor_gitops_problems([{"kind": "PrometheusRule", "metadata": {"name": "x"}, "spec": {}}], {})
+    assert any("PodMonitor 가 아닌" in p for p in probs)
+
+
+def test_podmonitor_wrong_port_name_is_caught():
+    probs, _ = cr.podmonitor_gitops_problems([_pm(port="http")], {})
+    assert any("포트 이름" in p for p in probs)

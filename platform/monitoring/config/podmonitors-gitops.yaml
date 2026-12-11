@@ -1,0 +1,62 @@
+# R3-6: Argo CD · External Secrets Operator(ESO) 지표 수집(PodMonitor 2개). Terraform·Helm 변경 없이 Pod 의 `metrics` 포트를 직접 긁는다.
+# 근거: 두 차트 모두 지표 포트가 이미 열려 있고(컨테이너 포트 이름 `metrics`), Prometheus 의 podMonitorSelector·namespaceSelector 가 비어 있어
+#       어느 네임스페이스의 PodMonitor 든 선택된다. 이 파일은 kustomize 가 monitoring 네임스페이스로 만들고 namespaceSelector 로 대상 네임스페이스를 가리킨다.
+# 중복 수집 방지: argocd 는 part-of=argocd Pod 중 `metrics` 포트 이름이 있는 컨테이너만(redis·applicationset 은 해당 포트가 없어 제외),
+#                 ESO 는 instance=external-secrets Pod 전부(3개 컴포넌트, 포트 모두 8080 metrics). 이 지표를 긁는 ServiceMonitor 는 클러스터에 없다.
+# 제외한 지표와 이유(DECISIONS R-028): gRPC 메서드별 카운터(argocd-server 1,938 시리즈), Go 런타임 세부(gc_heap·sched·memory_classes 등),
+#       rest_client_*, workqueue 히스토그램 bucket(깊이·추가·재시도로 충분), kubectl 요청·응답 크기·rate limiter 분포, redis 요청 분포, 이벤트 처리 분포.
+#       유지한 bucket(p95·p99 용): Git 요청 지연, repo 동시 실행 대기, 앱 조정(reconcile) 시간, Argo→API 서버 kubectl 요청 지연, ESO 조정 시간(controller 만).
+# 알림 규칙·Receiver 는 없다(수집·시각화만, R-024).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: argocd
+  labels:
+    app.kubernetes.io/name: argocd-metrics
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  jobLabel: app.kubernetes.io/name # job = argocd-server / argocd-repo-server / argocd-application-controller
+  namespaceSelector:
+    matchNames: [argocd]
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: argocd
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      metricRelabelings:
+        - action: drop
+          sourceLabels: [__name__]
+          regex: grpc_server_(handled|msg_received|msg_sent|started)_total|go_(gc_heap_.*|sched_.*|gc_pauses_seconds.*|memory_classes_.*|godebug_.*|cpu_classes_.*)|rest_client_.*|workqueue_(queue|work)_duration_seconds_bucket|argocd_kubectl_(rate_limiter_duration_seconds|request_size_bytes|response_size_bytes)_bucket|argocd_redis_request_duration(_seconds)?_bucket|argocd_resource_events_processing_bucket
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: external-secrets
+  labels:
+    app.kubernetes.io/name: external-secrets-metrics
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  jobLabel: app.kubernetes.io/name # job = external-secrets / external-secrets-cert-controller / external-secrets-webhook
+  namespaceSelector:
+    matchNames: [external-secrets]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: external-secrets
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      metricRelabelings:
+        - action: drop
+          sourceLabels: [__name__]
+          regex: go_(gc_heap_.*|sched_.*|gc_pauses_seconds.*|memory_classes_.*|godebug_.*|cpu_classes_.*)|rest_client_.*|workqueue_(queue|work)_duration_seconds_bucket
+        # cert-controller 의 조정 시간 bucket 은 인증서 회전 용도라 sum/count 만 둔다(controller 의 것만 p95·p99 용으로 유지).
+        - action: drop
+          sourceLabels: [__name__, pod]
+          regex: controller_runtime_reconcile_time_seconds_bucket;external-secrets-cert-controller-.*

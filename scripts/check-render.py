@@ -591,6 +591,37 @@ def default_rule_gaps(rendered: list[dict]) -> tuple[int, list[str]]:
     return alerts, sorted(used - records)
 
 
+PODMONITOR_FILE = MON / "config" / "podmonitors-gitops.yaml"
+
+
+def podmonitor_gitops_problems(docs: list[dict], dashboard_texts: dict[str, str]) -> tuple[list[str], list[re.Pattern]]:
+    """R3-6 PodMonitor 검사. (문제 목록, 지표 이름만 보고 지우는 정규식). 수집 설정만 허용하고, 같은 엔드포인트가 두 번 수집되지 않아야 한다."""
+    problems: list[str] = []
+    patterns: list[re.Pattern] = []
+    seen: set[tuple] = set()
+    for d in docs:
+        if d.get("kind") != "PodMonitor":
+            problems.append(f"podmonitors-gitops.yaml 에 PodMonitor 가 아닌 {d.get('kind')} 가 있다(수집 설정만 허용)")
+            continue
+        spec = d["spec"]
+        ns = tuple(sorted((spec.get("namespaceSelector") or {}).get("matchNames", [])))
+        sel = tuple(sorted(((spec.get("selector") or {}).get("matchLabels") or {}).items()))
+        if not ns or not sel:
+            problems.append(f"PodMonitor {d['metadata']['name']}: namespaceSelector.matchNames 와 selector.matchLabels 가 모두 필요하다(전체 Pod 수집 방지)")
+        for ep in spec.get("podMetricsEndpoints", []):
+            key = (ns, ep.get("port"), ep.get("path", "/metrics"))
+            for other_ns, other_sel, other_port, other_path in seen:
+                if set(ns) & set(other_ns) and ep.get("port") == other_port and ep.get("path", "/metrics") == other_path:
+                    problems.append(f"PodMonitor {d['metadata']['name']}: 같은 네임스페이스·포트를 다른 PodMonitor 도 긁는다(중복 수집 위험)")
+            seen.add((ns, sel, ep.get("port"), ep.get("path", "/metrics")))
+            if ep.get("port") != "metrics":
+                problems.append(f"PodMonitor {d['metadata']['name']}: 포트 이름이 metrics 가 아니다")
+            patterns += drop_name_patterns(ep.get("metricRelabelings"))
+    for hit in dropped_names_used(patterns, dashboard_texts):
+        problems.append(f"PodMonitor 가 지우는 지표를 대시보드가 쓴다: {hit}")
+    return problems, patterns
+
+
 def observability_problems() -> list[str]:
     problems: list[str] = []
     mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
@@ -613,7 +644,13 @@ def observability_problems() -> list[str]:
     api_patterns = drop_name_patterns(((mon.get("kubeApiServer") or {}).get("serviceMonitor") or {}).get("metricRelabelings"))
     karp = yaml.safe_load((REPO / "platform" / "karpenter" / "values.yaml").read_text(encoding="utf-8"))
     karp_patterns = drop_name_patterns(((karp.get("serviceMonitor") or {}).get("metricRelabelings")))
-    for hit in dropped_names_used(api_patterns + karp_patterns, own):
+    pm_docs = [d for d in yaml.safe_load_all(PODMONITOR_FILE.read_text(encoding="utf-8")) if d] if PODMONITOR_FILE.exists() else []
+    pm_problems, pm_patterns = podmonitor_gitops_problems(pm_docs, {k: v for k, v in own.items() if k.endswith(".json") or k.endswith(".yaml")})
+    problems += pm_problems
+    # 지표 이름만으로는 어느 job 의 것인지 구분할 수 없다. apiserver·Karpenter 의 drop 규칙은 해당 지표를 쓰는 대시보드에만 적용하고,
+    # Argo CD·ESO 대시보드(gitops-secrets.json)는 위 PodMonitor 의 자체 규칙으로만 검사한다(같은 이름의 controller_runtime_* 가 ESO 에서는 유지되므로).
+    own_without_gitops = {k: v for k, v in own.items() if not k.endswith("gitops-secrets.json")}
+    for hit in dropped_names_used(api_patterns + karp_patterns, own_without_gitops):
         problems.append(f"지우는 지표를 쓰고 있다: {hit}")
     # 4) 우리 대시보드의 pg: 규칙 이름
     rec = record_names(yaml.safe_load((RULES_DIR / "pg-recording.yaml").read_text(encoding="utf-8")))

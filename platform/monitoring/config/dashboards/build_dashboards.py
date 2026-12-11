@@ -674,12 +674,110 @@ def capacity_limits():
     return dashboard("pg3-capacity", "Parking Guardian / Capacity & Limits", P, ["parking-guardian", "phase2", "r3"], refresh="30s", time_from="now-3h")
 
 
+def gitops_secrets():
+    """GitOps & Secrets (R3-6): Argo CD 와 External Secrets Operator 지표. PodMonitor argocd·external-secrets 가 필요하다.
+    주의: Prometheus 가 대상 네임스페이스를 `namespace` 라벨로 덮어써서 ESO 지표의 원래 네임스페이스는 `exported_namespace` 에 있다(KEDA 와 같음)."""
+    A = 'job=~"argocd-.*"'
+    E = 'job=~"external-secrets.*"'
+    P = []
+    P.append(text(
+        "**GitOps & Secrets** ① Argo CD 앱 상태·동기화 ② 조정·Git·API 서버 지연 ③ Argo 내부 큐·자원 ④ ESO 비밀 동기화 건강 ⑤ ESO 호출·조정 오류·지연. "
+        "수집·시각화만 한다(알림 규칙 없음). 장애 때는 '배포가 안 바뀐다 → ①②', '앱이 비밀을 못 읽는다 → ④⑤' 순으로 본다. "
+        "빈 패널은 해당 이벤트가 없는 정상 상태일 수 있다(예: repo 동시 실행 대기).", 0, 0, 24, 3))
+
+    # ① 앱 상태
+    P.append(panel("① Argo CD 앱 수", [q(f'count(argocd_app_info{{{A}}})', "앱")], 0, 3, 4, 4, kind="stat", decimals=0,
+                   desc="Argo CD 가 관리하는 Application 수(dev 기준 8개 예상)."))
+    P.append(panel("① OutOfSync 앱", [q(f'count(argocd_app_info{{{A},sync_status!="Synced"}}) or vector(0)', "OutOfSync")], 4, 3, 4, 4,
+                   kind="stat", decimals=0, thresholds=[1], desc="Git 과 클러스터가 다른 앱 수. 배포 직후 잠깐 1 이상은 정상, 계속이면 동기화 실패를 본다."))
+    P.append(panel("① Healthy 아닌 앱", [q(f'count(argocd_app_info{{{A},health_status!="Healthy"}}) or vector(0)', "Not Healthy")], 8, 3, 4, 4,
+                   kind="stat", decimals=0, thresholds=[1], desc="Degraded·Progressing·Missing 등. Progressing 은 배포 중 일시적일 수 있다."))
+    P.append(panel("① Argo→클러스터 연결", [q(f'min(argocd_cluster_connection_status{{{A}}})', "연결")], 12, 3, 4, 4,
+                   kind="stat", decimals=0, desc="1=연결됨, 0=끊김. 끊기면 모든 앱 상태가 신뢰 불가."))
+    P.append(panel("① 관리 중 객체 수 / 캐시 나이(초)", [
+        q(f'sum(argocd_cluster_api_resource_objects{{{A}}})', "객체 수"),
+        q(f'max(argocd_cluster_cache_age_seconds{{{A}}})', "캐시 나이(초)"),
+    ], 16, 3, 8, 4, decimals=0, legend_calcs=("lastNotNull",), desc="캐시 나이는 컨트롤러가 클러스터 캐시를 마지막으로 재구성한 뒤 시간이다(재시작·재동기화 때 0 으로 돌아간다)."))
+    P.append(panel("① 앱 sync 상태별 개수", [q(f'sum by (sync_status)(argocd_app_info{{{A}}})', "{{sync_status}}")], 0, 7, 8, 7,
+                   unit="short", decimals=0, color_by_name=True, legend_calcs=("lastNotNull",)))
+    P.append(panel("① 앱 health 상태별 개수", [q(f'sum by (health_status)(argocd_app_info{{{A}}})', "{{health_status}}")], 8, 7, 8, 7,
+                   unit="short", decimals=0, color_by_name=True, legend_calcs=("lastNotNull",)))
+    P.append(panel("① 동기화(sync) 결과, 10분 증가분", [q(f'sum by (phase)(increase(argocd_app_sync_total{{{A}}}[10m]))', "{{phase}}")], 16, 7, 8, 7,
+                   unit="short", decimals=0, color_by_name=True, legend_calcs=("max", "lastNotNull"),
+                   desc="Succeeded 외(Failed·Error)가 보이면 어떤 앱인지 `by (name, phase)` 로 쪼개 본다. 카운터라 재시작하면 0 에서 다시 시작한다."))
+
+    # ② 조정·Git·API
+    P.append(panel("② 앱 조정(reconcile) 시간 p95·p99", [
+        q(f'histogram_quantile(0.95, sum by (le)(rate(argocd_app_reconcile_bucket{{{A}}}[5m])))', "p95"),
+        q(f'histogram_quantile(0.99, sum by (le)(rate(argocd_app_reconcile_bucket{{{A}}}[5m])))', "p99"),
+    ], 0, 14, 8, 8, unit="s", decimals=2, legend_calcs=("mean", "max", "lastNotNull"),
+        desc="컨트롤러가 앱 하나를 비교·갱신하는 시간. 길어지면 앱 수·리소스 수가 늘었거나 API 서버가 느린 것이다."))
+    P.append(panel("② Git 요청 지연 p95·p99 (유형별)", [
+        q(f'histogram_quantile(0.95, sum by (le, request_type)(rate(argocd_git_request_duration_seconds_bucket{{{A}}}[5m])))', "p95 {{request_type}}"),
+        q(f'histogram_quantile(0.99, sum by (le, request_type)(rate(argocd_git_request_duration_seconds_bucket{{{A}}}[5m])))', "p99 {{request_type}}"),
+    ], 8, 14, 8, 8, unit="s", decimals=2, legend_calcs=("mean", "max", "lastNotNull"),
+        desc="config 저장소 접근(ls-remote=변경 확인, fetch=가져오기). 느리거나 끊기면 새 커밋이 클러스터에 반영되지 않는다. 오류 횟수 지표는 없어 지연으로 본다."))
+    P.append(panel("② Git 요청률 (유형별)", [q(f'sum by (request_type)(rate(argocd_git_request_total{{{A}}}[5m]))', "{{request_type}}")], 16, 14, 8, 8,
+                   unit="reqps", decimals=3, legend_calcs=("mean", "max")))
+    P.append(panel("② repo-server 대기", [
+        q(f'sum(argocd_repo_pending_request_total{{{A}}})', "대기 중 요청"),
+        q(f'histogram_quantile(0.95, sum by (le)(rate(argocd_repo_parallelism_wait_duration_seconds_bucket{{{A}}}[5m])))', "동시 실행 대기 p95(초)"),
+    ], 0, 22, 8, 8, decimals=2, legend_calcs=("max", "lastNotNull"),
+        desc="매니페스트 렌더 대기. 평소 0 이고 동시 실행 한도에 걸릴 때만 대기 시간 p95 가 생긴다(없으면 빈 패널이 정상)."))
+    P.append(panel("② Argo→API 서버 요청 (코드별)", [q(f'sum by (code)(rate(argocd_kubectl_requests_total{{{A}}}[5m]))', "{{code}}")], 8, 22, 8, 8,
+                   unit="reqps", decimals=2, legend_calcs=("mean", "max"),
+                   desc="200 외 코드(429 제한·5xx)가 늘면 API 서버 또는 Argo 클라이언트 제한 문제."))
+    P.append(panel("② Argo→API 서버 요청 지연 p95·p99", [
+        q(f'histogram_quantile(0.95, sum by (le)(rate(argocd_kubectl_request_duration_seconds_bucket{{{A}}}[5m])))', "p95"),
+        q(f'histogram_quantile(0.99, sum by (le)(rate(argocd_kubectl_request_duration_seconds_bucket{{{A}}}[5m])))', "p99"),
+    ], 16, 22, 8, 8, unit="s", decimals=3, legend_calcs=("mean", "max", "lastNotNull")))
+
+    # ③ 내부 큐·자원
+    P.append(panel("③ 앱 컨트롤러 작업 큐 깊이", [q(f'max by (name)(workqueue_depth{{job="argocd-application-controller"}})', "{{name}}")], 0, 30, 8, 7,
+                   decimals=0, legend_calcs=("max", "lastNotNull"), desc="쌓이면 컨트롤러가 앱 변경을 못 따라간다."))
+    P.append(panel("③ 컨트롤러 큐 재시도율", [q(f'sum by (name)(rate(workqueue_retries_total{{job="argocd-application-controller"}}[5m]))', "{{name}}")],
+                   8, 30, 8, 7, unit="ops", decimals=3, legend_calcs=("mean", "max")))
+    P.append(panel("③ Argo·ESO 프로세스 메모리(RSS)", [q(f'process_resident_memory_bytes{{job=~"argocd-.*|external-secrets.*"}}', "{{job}}")], 16, 30, 8, 7,
+                   unit="bytes", color_by_name=True, legend_calcs=("mean", "max", "lastNotNull")))
+
+    # ④ ESO 건강
+    P.append(panel("④ Ready ExternalSecret", [q('sum(externalsecret_status_condition{condition="Ready",status="True"})', "Ready")], 0, 37, 4, 4,
+                   kind="stat", decimals=0, desc="비밀 동기화가 정상인 ExternalSecret 수(dev 3개 예상: backend-secrets, pipeline-secrets, grafana-admin)."))
+    P.append(panel("④ Ready 아닌 ExternalSecret", [q('sum(externalsecret_status_condition{condition="Ready",status="False"}) or vector(0)', "Not Ready")],
+                   4, 37, 4, 4, kind="stat", decimals=0, thresholds=[1], desc="1 이상이면 Secret 이 갱신되지 않는다(권한·비밀 이름·키 문제). 이미 만든 Secret 은 남아 있어 바로 장애가 되지는 않는다."))
+    P.append(panel("④ ClusterSecretStore Ready", [q('min(clustersecretstore_status_condition{condition="Ready",status="True"})', "Ready")], 8, 37, 4, 4,
+                   kind="stat", decimals=0, desc="1=Secrets Manager 연결 정상. 0 또는 데이터 없음=연결·IAM(Pod Identity) 문제를 먼저 본다."))
+    P.append(panel("④ ExternalSecret 별 Ready 상태", [
+        q('externalsecret_status_condition{condition="Ready",status="True"}', "{{exported_namespace}}/{{name}}"),
+    ], 12, 37, 12, 4, decimals=0, legend_calcs=("lastNotNull",), desc="1=Ready. 0 이면 Ready 아님."))
+    P.append(panel("④ ExternalSecret 동기화 호출률", [
+        q('sum by (exported_namespace, name)(rate(externalsecret_sync_calls_total[10m]))', "{{exported_namespace}}/{{name}}"),
+    ], 0, 41, 12, 7, unit="ops", decimals=4, legend_calcs=("mean", "max"), desc="refreshInterval(1h)마다 도는 동기화 횟수. 0 이 오래가면 컨트롤러가 멈춘 것이다."))
+    P.append(panel("④ Secrets Manager 호출 (결과별)", [
+        q('sum by (call, status)(rate(externalsecret_provider_api_calls_count[10m]))', "{{call}} {{status}}"),
+    ], 12, 41, 12, 7, unit="ops", decimals=4, legend_calcs=("mean", "max"), desc="status 가 success 외이면 권한(IAM)·한도·비밀 이름 문제."))
+
+    # ⑤ ESO 조정
+    P.append(panel("⑤ ESO 조정 오류 (컨트롤러별, 10분 증가분)", [
+        q('sum by (controller)(increase(controller_runtime_reconcile_errors_total{job="external-secrets"}[10m]))', "{{controller}}"),
+    ], 0, 48, 8, 7, decimals=0, legend_calcs=("max", "lastNotNull")))
+    P.append(panel("⑤ ESO 조정 시간 p95·p99", [
+        q('histogram_quantile(0.95, sum by (le)(rate(controller_runtime_reconcile_time_seconds_bucket{job="external-secrets"}[10m])))', "p95"),
+        q('histogram_quantile(0.99, sum by (le)(rate(controller_runtime_reconcile_time_seconds_bucket{job="external-secrets"}[10m])))', "p99"),
+    ], 8, 48, 8, 7, unit="s", decimals=3, legend_calcs=("mean", "max", "lastNotNull"),
+        desc="조정이 드물어(1시간 주기) 구간이 비면 NaN 이 된다. 창을 10분으로 넓혔다. controller 지표만 bucket 을 유지한다(cert-controller 는 sum/count)."))
+    P.append(panel("⑤ ESO 작업 큐 깊이", [q('max by (name)(workqueue_depth{job="external-secrets"})', "{{name}}")], 16, 48, 8, 7,
+                   decimals=0, legend_calcs=("max", "lastNotNull")))
+    return dashboard("pg3-gitops", "Parking Guardian / GitOps & Secrets (Argo CD·ESO)", P, ["parking-guardian", "phase2", "r3"], refresh="30s", time_from="now-3h")
+
+
 if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     for name, build in (("phase-comparison", phase_comparison), ("resources", resources), ("inference", inference),
                         ("overview-phase2", overview_phase2), ("infrastructure-phase2", infrastructure_phase2),
                         ("pipeline-phase2", pipeline_phase2), ("ai-inference-phase2", ai_inference_e2e),
-                        ("autoscaling-pipeline", autoscaling_pipeline), ("capacity-limits", capacity_limits)):
+                        ("autoscaling-pipeline", autoscaling_pipeline), ("capacity-limits", capacity_limits),
+                        ("gitops-secrets", gitops_secrets)):
         out = here / f"{name}.json"
         out.write_text(json.dumps(build(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print("wrote", out.name)

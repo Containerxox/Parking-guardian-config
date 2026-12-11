@@ -11,6 +11,7 @@ resources:
   - slack-webhook-externalsecret.yaml # Alertmanager 의 Slack Webhook URL(2026-11-06 관측성 1단계)
   - rules/pg-alerts.yaml # 알림 규칙(inference-worker·http·pods)
   - rules/pg-alert-test.yaml # 통제된 Firing/Resolved 시험용(평소 침묵)
+  - podmonitors-gitops.yaml # R3-6: Argo CD·ESO 지표 수집(PodMonitor, 수집·시각화만)
   - rules/pg-recording.yaml # R3: 대시보드 계산용 Recording Rule(알림 아님, DECISIONS R-024)
 
 generatorOptions:
@@ -41,6 +42,9 @@ configMapGenerator:
   - name: dashboard-capacity-limits # R3: Recording Rule(pg:*)·kube_node_labels 허용 목록 필요
     files:
       - dashboards/capacity-limits.json
+  - name: dashboard-gitops-secrets # R3-6: Argo CD·ESO 지표(PodMonitor argocd·external-secrets) 필요
+    files:
+      - dashboards/gitops-secrets.json
   # Phase 1 대시보드는 삭제하지 않고 보존한다(동기 /device/detections·추론 락 등 Phase 1 지표 기준). 폴더만 'Phase 1 참고' 로 구분한다.
   - name: dashboard-phase-comparison
     files:
