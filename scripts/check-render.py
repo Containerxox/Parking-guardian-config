@@ -1058,8 +1058,8 @@ def check_env(env: str, show: bool) -> None:
     pdbs = {o["metadata"]["name"] for o in objs if o["kind"] == "PodDisruptionBudget"}
     spread = {n: idx[("Deployment", n)]["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["whenUnsatisfiable"] for n in ("backend", "frontend")}
     if env == "dev":
-        check((hpa["minReplicas"], hpa["maxReplicas"]) == (1, 2), f"backend HPA 1~2 ({hpa['minReplicas']}~{hpa['maxReplicas']})")
-        check(fe == 1, f"frontend replicas 1 ({fe})")
+        check((hpa["minReplicas"], hpa["maxReplicas"]) == (2, 4), f"backend HPA 2~4 (R7 dev) ({hpa['minReplicas']}~{hpa['maxReplicas']})")
+        check(fe == 2, f"frontend replicas 2 (R7 dev) ({fe})")
         check(not pdbs, f"PDB 없음(Pod 1개라 드레인을 막지 않게) ({sorted(pdbs)})")
         check(all(v == "ScheduleAnyway" for v in spread.values()), f"AZ 분산은 '가능하면'(ScheduleAnyway) ({spread})")
         check(backend_cfg.get("SEED_DEMO_DATA") == "1", "SEED_DEMO_DATA=1")

@@ -30,5 +30,23 @@ images:
   - name: parking-guardian/inference-worker
     newTag: "2d9d439"
 
-# dev 는 base 기본값(backend HPA 1~2, frontend 1, Worker KEDA 0~1, PDB 없음, AZ 분산 "가능하면")을 그대로 쓴다.
-# 한계: Pod 가 1개이므로 노드·AZ 하나가 죽으면 그 서비스는 잠시 중단된다. 비용을 줄이려는 의도된 선택이다.
+# R7 부하 시험 초기 구성(2026-12-13): Frontend 2개, Backend HPA 2~4. Worker KEDA 0~3(base), Relay 1, CPU/Memory/EC2/RDS 사양은 그대로.
+# PDB·hostname 분산은 넣지 않았다. Pod 가 같은 노드에 놓일 수 있으므로 노드 장애 가용성은 주장하지 않는다(배치는 측정 때 기록한다).
+patches:
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: backend
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 4
+  - target:
+      kind: Deployment
+      name: frontend
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
