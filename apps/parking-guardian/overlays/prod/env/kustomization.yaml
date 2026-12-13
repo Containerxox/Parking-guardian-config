@@ -24,11 +24,11 @@ configMapGenerator:
 # prod 이미지 태그는 dev 에서 검증된 같은 이미지를 승격(promote)해서 정한다. 방식(태그 vs 다이제스트, 승격 워크플로)은 Stage 6.
 images:
   - name: parking-guardian/backend
-    newTag: "unset"
+    newTag: "2d9d439"
   - name: parking-guardian/frontend
-    newTag: "unset"
+    newTag: "2d9d439"
   - name: parking-guardian/inference-worker
-    newTag: "unset"
+    newTag: "2d9d439"
 
 patches:
   # backend: 무중단을 위해 항상 2개 이상, 부하 때 4개까지
