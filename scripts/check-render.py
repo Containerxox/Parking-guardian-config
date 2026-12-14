@@ -292,6 +292,11 @@ def argocd_problems(env: str) -> list[str]:
 VCPU = {"m7i-flex.large": 2}
 ALLOCATABLE = {"m7i-flex.large": (1.93, 7.0)}   # 노드 allocatable (CPU 코어, 메모리 GiB). 2026-12-11 kubectl get nodes 실측
 DAEMONSET_OVERHEAD = (0.2, 0.15)                 # 노드마다 DaemonSet 이 요청하는 합(CPU 코어, 메모리 GiB). 실측: aws-node 25m + kube-proxy 100m + ebs-csi-node 10m 등, 메모리 약 72Mi 에 여유
+# 설계 쿼터와 환경별 NodePool 노드 한도(설계 초기값, 부하 측정으로 정한 값이 아니다). 계정 On-Demand Standard vCPU 쿼터는 32 상향을 전제로 한다(2026-12-11 확인한 현재 값은 16,
+# 상향 미신청·미확인). 시스템 노드 그룹 최대는 infra 저장소 envs/<환경>/cluster/terraform.tfvars 의 node_max_size 와 같아야 한다(dev 3, prod 2. 이 저장소는 그 파일을 읽지 못해 적어 둔다).
+DESIGN_QUOTA_VCPU = 32
+SYSTEM_MNG_MAX_NODES = {"dev": 3, "prod": 2}
+NODEPOOL_NODE_LIMITS = {"dev": {"general": 2, "inference": 4}, "prod": {"general": 3, "inference": 4}}
 POOL_OF = {"inference-worker": "inference"}                          # 그 밖의 Pod 는 general
 KARPENTER_CHART_VERSION = "1.15.4"
 
@@ -492,6 +497,17 @@ def karpenter_problems(env: str, prefix: str, keda_max: int, worker_cpu: float, 
     one_per_node = worker_cpu * 2 > VCPU[inf_types[0]] - 0.3
     if one_per_node and int(inf["spec"]["limits"]["nodes"]) < need_nodes:
         problems.append(f"Inference limits.nodes({inf['spec']['limits']['nodes']}) < KEDA max({keda_max}) + surge({surge}) — 최대 규모에서 롤링이 Pending 에서 멈춘다")
+    expected = NODEPOOL_NODE_LIMITS.get(env)
+    if expected:
+        for pool_name, want in expected.items():
+            have = int(pools[pool_name]["spec"]["limits"]["nodes"])
+            if have != want:
+                problems.append(f"{env} {pool_name} NodePool limits.nodes 가 설계값 {want} 이 아니다: {have}")
+        # 시스템 노드 그룹 최대 + 두 NodePool 한도가 설계 쿼터 안에 들어오는지(노드 그룹 업데이트 증가분은 따로 계산: infra README)
+        total = SYSTEM_MNG_MAX_NODES[env] + sum(int(pools[n]["spec"]["limits"]["nodes"]) for n in ("general", "inference"))
+        vcpu = total * VCPU[inf_types[0]]
+        if vcpu > DESIGN_QUOTA_VCPU:
+            problems.append(f"{env} 한도 합계 {total}대 = {vcpu} vCPU 가 설계 쿼터 {DESIGN_QUOTA_VCPU} 를 넘는다")
     if app_objs is not None:
         problems += general_capacity_problems(app_objs, pools["general"])
     disr = inf["spec"]["disruption"]
@@ -1056,10 +1072,10 @@ def check_env(env: str, show: bool) -> None:
     fe = idx[("Deployment", "frontend")]["spec"]["replicas"]
     so = idx[("ScaledObject", "inference-worker")]["spec"]
     pdbs = {o["metadata"]["name"] for o in objs if o["kind"] == "PodDisruptionBudget"}
-    spread = {n: idx[("Deployment", n)]["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["whenUnsatisfiable"] for n in ("backend", "frontend")}
+    spread = {n: idx[("Deployment", n)]["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["whenUnsatisfiable"] for n in ("backend", "frontend", "inference-worker")}
     if env == "dev":
-        check((hpa["minReplicas"], hpa["maxReplicas"]) == (2, 4), f"backend HPA 2~4 (R7 dev) ({hpa['minReplicas']}~{hpa['maxReplicas']})")
-        check(fe == 2, f"frontend replicas 2 (R7 dev) ({fe})")
+        check((hpa["minReplicas"], hpa["maxReplicas"]) == (1, 2), f"backend HPA 1~2 (dev: 비용 절감, 설계 초기값) ({hpa['minReplicas']}~{hpa['maxReplicas']})")
+        check(fe == 1, f"frontend replicas 1 (dev: 비용 절감, 설계 초기값) ({fe})")
         check(not pdbs, f"PDB 없음(Pod 1개라 드레인을 막지 않게) ({sorted(pdbs)})")
         check(all(v == "ScheduleAnyway" for v in spread.values()), f"AZ 분산은 '가능하면'(ScheduleAnyway) ({spread})")
         check(backend_cfg.get("SEED_DEMO_DATA") == "1", "SEED_DEMO_DATA=1")
@@ -1067,10 +1083,11 @@ def check_env(env: str, show: bool) -> None:
     else:
         check((hpa["minReplicas"], hpa["maxReplicas"]) == (2, 4), f"backend HPA 2~4 ({hpa['minReplicas']}~{hpa['maxReplicas']})")
         check(fe == 2, f"frontend replicas 2 ({fe})")
-        check(pdbs == {"backend", "frontend"}, f"PDB backend, frontend ({sorted(pdbs)})")
+        check(pdbs == {"backend", "frontend", "inference-worker"}, f"PDB backend, frontend, inference-worker ({sorted(pdbs)})")
         check(all(v == "DoNotSchedule" for v in spread.values()), f"AZ 분산 필수(DoNotSchedule) ({spread})")
         check(backend_cfg.get("SEED_DEMO_DATA") == "0", "SEED_DEMO_DATA=0 (prod 에 데모 데이터 없음)")
-        check((so["minReplicaCount"], so["maxReplicaCount"]) == (1, 2), f"Worker KEDA 1~2 ({so['minReplicaCount']}~{so['maxReplicaCount']})")
+        check((so["minReplicaCount"], so["maxReplicaCount"]) == (2, 3), f"Worker KEDA 2~3 ({so['minReplicaCount']}~{so['maxReplicaCount']})")
+        check(so["fallback"]["replicas"] == so["minReplicaCount"], f"Worker KEDA fallback.replicas 가 최소와 같다 ({so['fallback']['replicas']})")
 
     print("[6] Probe·종료 순서·nginx·Ingress")
     def probes(name: str) -> set[str]:

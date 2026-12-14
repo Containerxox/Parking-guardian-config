@@ -1,0 +1,20 @@
+# inference-worker PodDisruptionBudget (prod 만): 자발적 중단(노드 drain, Karpenter 의 노드 교체·만료, eviction) 때 Worker 가 항상 1개 이상 남게 한다.
+#
+# prod Worker 는 KEDA 최소 2개(AI 추론이 핵심 기능이라 항상 2개 유지)라서 1개씩 내리는 것은 허용해도 둘 다 동시에 내려가는 일은 막는다.
+# minAvailable 1 을 고른 이유: Worker 는 노드 1대에 Pod 1개(요청 1코어 + 노드 여유 0.3코어 때문에 2개가 안 들어간다)라서 Worker Pod 하나를 내리는 것이
+#   곧 노드 1대 교체다. "한 번에 하나" 가 곧 Inference NodePool 의 Drifted 예산(동시에 1대)과 같은 뜻이다.
+# 적용 범위: 자발적 중단에만. 갑작스러운 노드 장애, KEDA 의 축소(scale-in), 롤링 업데이트(maxUnavailable 0 이 담당)는 PDB 를 보지 않는다.
+# 대가: Worker 가 1개뿐인 비정상 상태(한 노드 장애, 다른 하나가 Pending)에서는 drain 이 복구를 기다린다. 멈춘 것이 아니라 기다리는 것이다.
+#   dev 에는 두지 않는다: Worker 가 0~1개로 줄어드는 환경이라 PDB 가 있으면 노드 정리·종료를 막을 수 있다(dev 의 설계값은 비용 절감이 우선이다).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inference-worker
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/name: inference-worker
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inference-worker

@@ -7,8 +7,9 @@
 # 최대 수요(dev, 롤링 surge 포함): backend 200m/256Mi × (HPA 최대 2 + surge 1) + frontend 50m/64Mi × 2 + relay 50m/128Mi × 2 + 마이그레이션 Job 100m/256Mi
 #   = CPU 약 0.9코어 / 메모리 약 1.5Gi. 노드마다 DaemonSet 요청(CPU 약 0.2, 메모리 약 0.15Gi)이 더 든다. 노드 allocatable 은 CPU 1930m / 메모리 약 7.0Gi(실측)
 #   → 노드 1대에 들어간다. 계산은 scripts/check-render.py 가 매니페스트에서 직접 하고(general_capacity), 한도 안에 들어가는지 강제한다.
-# 한도: nodes 2 / cpu 4 / memory 16Gi (= m7i-flex.large 2대). 노드 1대분 수요에 2대 한도를 둔 이유: 노드 교체(통합·AMI 변경) 중 겹침과 AZ 분할 여유.
-#   계정 vCPU 한도(16)는 nodepool-inference.yaml 주석의 계산을 따른다(여유 0).
+# 한도: nodes 2 / cpu 4 / memory 16Gi (= m7i-flex.large 2대). 이 base 값이 dev 값이다. 노드 1대분 수요에 2대 한도를 둔 이유: 노드 교체(통합·AMI 변경) 중 겹침과 AZ 분할 여유.
+#   prod overlay 는 nodes 3 / cpu 6 / memory 24Gi 로 올린다(prod 는 AZ 필수 분산이라 평상시 2대이고, 교체 노드를 먼저 띄울 자리가 필요하다).
+#   계정 vCPU 쿼터는 32 를 전제로 설계한다(2026-12-11 확인한 현재 값은 16, 상향은 미신청·미확인). 계산과 동시 운영 제한은 README.md 와 infra README 를 따른다.
 # 분리: taint pg/pool=general:NoSchedule + 라벨 pg/pool=general.
 # 축소: WhenEmptyOrUnderutilized, consolidateAfter 5분. 빈 노드는 물론 "더 싼 구성으로 합칠 수 있으면" 노드를 옮긴다.
 #   (같은 유형 하나뿐이라 "더 싼 유형으로 교체" 는 없고, 두 노드의 Pod 를 한 노드로 모을 수 있을 때 한 노드를 지운다.)

@@ -30,23 +30,9 @@ images:
   - name: parking-guardian/inference-worker
     newTag: "2d9d439"
 
-# R7 부하 시험 초기 구성(2026-12-13): Frontend 2개, Backend HPA 2~4. Worker KEDA 0~3(base), Relay 1, CPU/Memory/EC2/RDS 사양은 그대로.
-# PDB·hostname 분산은 넣지 않았다. Pod 가 같은 노드에 놓일 수 있으므로 노드 장애 가용성은 주장하지 않는다(배치는 측정 때 기록한다).
-patches:
-  - target:
-      kind: HorizontalPodAutoscaler
-      name: backend
-    patch: |-
-      - op: replace
-        path: /spec/minReplicas
-        value: 2
-      - op: replace
-        path: /spec/maxReplicas
-        value: 4
-  - target:
-      kind: Deployment
-      name: frontend
-    patch: |-
-      - op: replace
-        path: /spec/replicas
-        value: 2
+# Dev 의 Pod 수는 base 값을 그대로 쓴다(비용 절감 중심, 설계상의 초기값이며 부하 측정으로 정한 최적값이 아니다):
+#   Frontend 1, Backend HPA 1~2, Relay 1, Worker KEDA 0~3(유휴 때 0). 이 환경은 개발·기능 검증용이라 Pod 를 최소로 둔다.
+#   PDB 는 두지 않는다(Pod 1개짜리에 PDB 를 두면 노드 드레인을 막는다). AZ 분산은 base 의 "가능하면"(ScheduleAnyway),
+#   hostname 분산은 선호형(preferred)이다. Pod 가 같은 노드에 놓일 수 있으므로 노드·AZ 장애 가용성은 주장하지 않는다.
+# R7 부하 시험(2026-12-13)은 이 값이 아니라 Frontend 2, Backend HPA 2~4, Worker 0~3 으로 실행했다. 그 측정 기록(R7_RESULT)은 당시 설정값 그대로 두며,
+#   이 파일의 현재 값과 다르다. R7 때의 패치(HPA 2~4, Frontend 2)는 이 파일에서 제거했다(Git 이력에 남아 있다).

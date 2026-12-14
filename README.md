@@ -36,14 +36,18 @@ Kustomize의 환경별 `env/`에서 이미지 태그를 지정하고, 상위 Ove
 | 항목 | Dev | Prod |
 |---|---|---|
 | EKS | 독립 클러스터 | 독립 클러스터 |
-| Frontend | 2개 | 2개 |
-| Backend (HPA) | 2~4개 | 2~4개 |
-| Worker (KEDA) | 0~3개 | 1~2개 |
-| PDB | 미적용 | Backend, Frontend |
-| AZ 분산 | ScheduleAnyway | DoNotSchedule |
+| Frontend | 1개 | 2개 |
+| Backend (HPA) | 1~2개 | 2~4개 |
+| Relay | 1개 | 1개 |
+| Worker (KEDA) | 0~3개 | 2~3개 |
+| PDB | 미적용 | Backend, Frontend, Worker |
+| AZ 분산 | ScheduleAnyway (가능하면) | DoNotSchedule (필수: Backend, Frontend, Worker) |
 | Loki 로그 보존 | 7일 | 30일 |
 
-두 환경의 배포와 서비스 정상 동작을 확인했습니다. Prod는 검증 후 삭제했습니다.
+- Dev는 개발·기능 검증용으로 비용 절감을 우선하고, Prod는 서비스 가용성과 안정적인 AI 추론을 우선하도록 구성했습니다.
+- 위 Replica 수는 부하 시험으로 정한 최적값이 아니라 **설계상의 초기값**입니다. HPA·KEDA의 확장 기준은 두 환경이 같습니다.
+- Dev와 Prod의 배포와 서비스 정상 동작을 확인했습니다. Prod는 이전 설정(Worker 1~2개)으로 검증한 뒤 삭제했고, 현재 Prod 설정(Worker 2~3개, Worker PDB, Worker AZ 분산 필수)으로는 구축·검증하지 않았습니다.
+- 75분 부하 시험(R7)은 Dev에서 Frontend 2개, Backend HPA 2~4개, Worker 0~3개 설정으로 실행한 기록이며, 현재 Dev 설정과 다릅니다.
 
 ## 자동 확장
 
@@ -56,7 +60,9 @@ Kustomize의 환경별 `env/`에서 이미지 태그를 지정하고, 상위 Ove
 - System Node Group: Argo CD, KEDA, Karpenter 등 시스템 Pod 실행
 - General NodePool: Backend, Frontend, Relay 실행
 - Inference NodePool: AI Worker 전용 노드
-- Dev Worker는 유휴 시 0개까지 축소하며, Karpenter는 불필요한 노드를 정리합니다.
+- Dev Worker는 유휴 시 0개까지 축소하며, Karpenter는 불필요한 노드를 정리합니다. Prod Worker는 최소 2개를 유지합니다.
+- 노드 한도(설계 초기값): General NodePool은 Dev 2대, Prod 3대(교체 노드 여유), Inference NodePool은 두 환경 모두 4대, System Node Group은 Dev 0/2/3, Prod 2/2/2입니다.
+- 계정 vCPU 쿼터는 32 상향을 전제로 설계했습니다(확인한 현재 값은 16, 상향은 미신청). 노드 수·vCPU 계산과 Dev·Prod 동시 운영·업데이트 제한은 Infra 저장소 README의 "vCPU 쿼터와 동시 운영 제한"에 있습니다.
 
 ## 모니터링 및 로깅
 

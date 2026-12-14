@@ -23,3 +23,22 @@ patches:
       - op: add
         path: /spec/tags/Environment
         value: prod
+  # prod 만 General NodePool 한도를 노드 3대로 올린다(dev 는 base 의 2대 그대로).
+  #   이유: prod 는 Backend·Frontend 를 AZ 필수 분산(DoNotSchedule)으로 두어 평상시에도 General 노드가 2대(AZ 마다 1대)다. 한도가 2대면 노드 교체
+  #   (통합·드리프트·AMI 변경) 때 교체 노드를 먼저 띄울 자리가 없다. Karpenter 는 교체되는 노드와 교체 노드를 모두 limits.nodes 에 센다(공식 문서).
+  #   평상시 2대에서는 3대째가 교체용 여유가 되고, 이미 3대가 떠 있으면(선호형 anti-affinity 처리 때문에 늘 수 있다, 추정) 교체는 한도에서 기다린다.
+  #   cpu·memory 는 nodes 와 같은 상한을 이중으로 표현한 값이다(m7i-flex.large 3대 = 6 vCPU / 24Gi, check-render.py 가 cpu >= nodes x vCPU 를 검사).
+  #   계정 vCPU 쿼터 32 를 전제로 한 설계 초기값이며 부하 측정으로 정한 값이 아니다. 쿼터 계산은 README.md 와 infra 저장소 README 를 본다.
+  - target:
+      kind: NodePool
+      name: general
+    patch: |-
+      - op: replace
+        path: /spec/limits/cpu
+        value: "6"
+      - op: replace
+        path: /spec/limits/memory
+        value: 24Gi
+      - op: replace
+        path: /spec/limits/nodes
+        value: "3"

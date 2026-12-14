@@ -42,13 +42,18 @@
    - 문제가 생기면 단계 2 병합을 `git revert` 한다(앱이 시스템 MNG 로 돌아온다). Argo 가 자동 sync 롤백을 못 하는 경우(R-019)는 `terminate-op` 절차.
 
 ## 한도와 비용 상한
-| NodePool | 유형 | limits | 최대 노드 | 계산 근거 |
+| NodePool | 유형 | limits (dev) | limits (prod) | 계산 근거 |
 |---|---|---|---|---|
-| inference | m7i-flex.large | cpu 8 / mem 32Gi / nodes 4 | 4 | KEDA 최대 3 + 롤링 surge 1, Worker 1개 = 노드 1대 |
-| general | m7i-flex.large | cpu 4 / mem 16Gi / nodes 2 | 2 | 앱 최대 요청(롤링 surge 포함) 약 0.9코어·1.4Gi + 노드마다 DaemonSet 약 0.2코어·0.15Gi → 노드 1대에 들어감, 2대는 교체 여유 |
+| inference | m7i-flex.large | cpu 8 / mem 32Gi / nodes 4 | 같음 | KEDA 최대 3 + 롤링 surge 1, Worker 1개 = 노드 1대 |
+| general | m7i-flex.large | cpu 4 / mem 16Gi / nodes 2 | **cpu 6 / mem 24Gi / nodes 3** | 앱 최대 요청(롤링 surge 포함) 약 0.9코어·1.4Gi + 노드마다 DaemonSet 약 0.2코어·0.15Gi → 노드 1대에 들어감. dev 2대는 교체 여유, prod 는 AZ 필수 분산으로 평상시 2대이므로 3대째를 교체 노드용 여유로 둔다 |
 
 - 두 풀 모두 m7i-flex.large 로 통일했다. **R6(PyTorch·ONNX 비교) 이후** 워크로드별 CPU·메모리 사용량과 부하 시험으로 유형·사양을 다시 정한다.
-- 계정 On-Demand Standard vCPU 한도 16(2026-12-11 `service-quotas` 확인): MNG 2대(4) + General 최대 2대(4) + Inference 최대 4대(8) = **16, 여유 0**. MNG 를 늘리거나 노드 한도를 올리면 한도 상향 요청이 먼저다.
+- 위 한도와 Replica 수는 부하 시험으로 정한 최적값이 아니라 **설계상의 초기값**이다. R7 부하 시험(dev, 2026-12-13)은 Frontend 2, Backend HPA 2~4, Worker 0~3 설정으로 실행한 기록이고 현재 dev 설정(Frontend 1, HPA 1~2)과 다르다. R7 에서 관찰된 노드 수는 3 → 최대 6 → 3대(12 vCPU)다.
+- **계정 vCPU 쿼터는 32 를 전제로 설계한다.** 2026-12-11 `service-quotas` 로 확인한 현재 값은 On-Demand Standard 16 이고, 32 로의 상향은 아직 신청하지 않았으며 승인 여부도 확인하지 못했다. 한도 합계(시스템 노드 그룹 최대 + General + Inference)는 dev 2+2+4 = 8대(16 vCPU), prod 2+3+4 = 9대(18 vCPU)다. **쿼터 16 에서는 prod 설정이 맞지 않는다**(dev 는 같다).
+- 평상시·최대 부하·롤링 업데이트·노드 교체·시스템 노드 그룹 업데이트 때의 노드 수와 vCPU 계산, Dev·Prod 동시 운영과 동시 업데이트 제한은 infra 저장소 README 의 "vCPU 쿼터와 동시 운영 제한" 에 있다. 시스템 노드 그룹 업데이트는 AZ 수의 2배(최대 +4대)까지 일시 증가한다(AWS 문서, 실측 없음).
+- Karpenter 는 교체되는 노드와 그 교체 노드를 모두 `limits.nodes` 에 센다(공식 문서). 그래서 한도에 이미 닿아 있으면 드리프트·통합 교체가 한도에서 기다릴 수 있다.
+- **Karpenter 버전과 limits 검증**: 사용 중인 차트는 1.15.4(`argocd/envs/<환경>/apps/karpenter.yaml`), NodePool API 는 `karpenter.sh/v1` 이다. `limits.nodes` 는 현재 공식 문서(v1.15 표시)에 cpu·memory 와 함께 있는 필드로 적혀 있다(도입 버전은 문서에서 확인하지 못했다). dev 에서 1.15.4 와 `nodes`·cpu·memory 한도가 있는 NodePool 이 적용돼 노드가 만들어졌다(R2). 한도에 닿았을 때의 동작(노드 생성 거부, 교체 대기)은 실제로 시험하지 않았다 [미검증].
+- 대시보드·기록 규칙의 "쿼터 16" 표기(`platform/monitoring/config/dashboards/build_dashboards.py`, `platform/monitoring/config/rules/pg-recording.yaml`)는 현재 실제 값이다. 쿼터가 32 로 올라간 것이 확인된 뒤에 바꾼다.
 
 ## 삭제 순서 (EC2 가 고아로 남아 과금되는 것을 막는다)
 1. Worker 가 큐를 더 처리하지 않게 한다(필요하면 KEDA 정지 또는 큐 비움).
