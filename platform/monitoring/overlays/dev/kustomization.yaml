@@ -1,6 +1,9 @@
 # monitoring 설정(dev). 공통(대시보드, 알림 규칙, 비밀 연결)은 ../../config 를 가져오고, 환경마다 다른 것만 덮어쓴다.
 #   1) Grafana 관리자 계정의 Secrets Manager 비밀 이름: pg-dev/grafana (Terraform 이 만든 이름. 환경 접두어가 붙는다)
 #   2) Slack Webhook 비밀 이름: pg-dev/slack (IncidentOps I1 에서 delete 패치를 지우고 이름만 바꾼다. 값은 사용자가 CLI 로 넣는다)
+#   3) IncidentOps I5: 기존 서비스 신호 규칙 2개(PGE2EP95High, PGHttp5xxRateHigh)에 사건 키 라벨 4개를 dev 에서만 붙인다.
+#      공통 규칙(../../config/rules/pg-alerts.yaml)의 조건·임계값·for 는 그대로이고 Prod 렌더는 바뀌지 않는다.
+#      경로는 그룹·규칙 순번이다(0/2 = inference-worker 그룹 3번째, 1/0 = http 그룹 1번째). 순번이 어긋나면 check-render.py 가 알림 이름으로 잡는다.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -25,3 +28,31 @@ patches:
       - op: replace
         path: /spec/data/0/remoteRef/key
         value: pg-dev/slack
+  - target:
+      kind: PrometheusRule
+      name: pg-platform-alerts
+    patch: |-
+      - op: add
+        path: /spec/groups/0/rules/2/labels/incidentops
+        value: "true"
+      - op: add
+        path: /spec/groups/0/rules/2/labels/fault_class
+        value: signal
+      - op: add
+        path: /spec/groups/0/rules/2/labels/namespace
+        value: parking-guardian
+      - op: add
+        path: /spec/groups/0/rules/2/labels/workload
+        value: pipeline
+      - op: add
+        path: /spec/groups/1/rules/0/labels/incidentops
+        value: "true"
+      - op: add
+        path: /spec/groups/1/rules/0/labels/fault_class
+        value: signal
+      - op: add
+        path: /spec/groups/1/rules/0/labels/namespace
+        value: parking-guardian
+      - op: add
+        path: /spec/groups/1/rules/0/labels/workload
+        value: backend

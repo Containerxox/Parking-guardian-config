@@ -226,6 +226,11 @@ def tracked_and_new_files() -> list[Path]:
     return [REPO / p for p in result.stdout.splitlines() if p]
 
 
+CONFIG_REPO_URL = "https://github.com/Containerxox/Parking-guardian-config.git"
+INCIDENTOPS_REPO_URL = "https://github.com/Containerxox/IncidentOps.git"
+INCIDENTOPS_ENVS = {"dev"}  # IncidentOps(R-024 이관)를 배포하는 환경
+
+
 def argocd_problems(env: str) -> list[str]:
     """argocd/envs/<env>/ 의 Application 이 가리키는 경로가 실제로 있고 환경이 맞는지, inference-worker 의 replicas 를 Argo 가 되돌리지 않는지."""
     problems = []
@@ -240,12 +245,18 @@ def argocd_problems(env: str) -> list[str]:
         sources = app["spec"].get("sources") or [app["spec"]["source"]]
         for s in sources:
             path = s.get("path")
-            if path and not (REPO / path).is_dir():
+            # 다른 저장소(IncidentOps)의 경로는 이 저장소에서 확인할 수 없다
+            if path and s.get("repoURL") == CONFIG_REPO_URL and not (REPO / path).is_dir():
                 problems.append(f"{f.name}: path {path} 가 저장소에 없다")
             for vf in s.get("helm", {}).get("valueFiles", []):
                 if vf.startswith("$values/") and not (REPO / vf.removeprefix("$values/")).is_file():
                     problems.append(f"{f.name}: valueFile {vf} 가 저장소에 없다")
     expected = {"platform", "keda", "karpenter", "karpenter-config", "monitoring", "monitoring-config", "parking-guardian", "loki", "alloy", "alloy-events"}
+    if env in INCIDENTOPS_ENVS:
+        expected |= {"incidentops"}
+        io = apps.get("incidentops")
+        if io and (io["spec"]["source"].get("repoURL") != INCIDENTOPS_REPO_URL or io["spec"]["source"].get("path") != "k8s"):
+            problems.append("incidentops 앱이 IncidentOps 저장소의 k8s/ 를 가리키지 않는다")
     if set(apps) != expected:
         problems.append(f"Application 목록이 {sorted(expected)} 와 다르다: {sorted(apps)}")
     pg = apps.get("parking-guardian")
@@ -545,6 +556,68 @@ def monitoring_problems(env: str, prefix: str) -> list[str]:
                 problems.append(f"slack 비밀 이름이 {prefix}/slack 이 아니다: {sorted(keys)}")
     elif "slack-webhook" in externals:
         problems.append("slack-webhook ExternalSecret 이 있다(이 환경은 Slack 연동 전이다. 값이 없어 동기화가 계속 실패한다)")
+    return problems
+
+
+IO_LABEL_KEYS = ("incidentops", "fault_class", "workload")  # IncidentOps 사건 키 전용 라벨(namespace 는 일반 라벨이라 따로 본다)
+IO_SIGNAL_RULES = {  # IncidentOps I5: dev 에서만 서비스 신호로 쓰는 기존 규칙과 붙일 라벨
+    "PGE2EP95High": {"incidentops": "true", "fault_class": "signal", "namespace": "parking-guardian", "workload": "pipeline"},
+    "PGHttp5xxRateHigh": {"incidentops": "true", "fault_class": "signal", "namespace": "parking-guardian", "workload": "backend"},
+}
+IO_NULL_ROUTE = {"matchers": ['incidentops="true"', 'fault_class!="signal"'], "receiver": "null"}
+
+
+def rule_alerts(objs: list[dict]) -> dict[str, dict]:
+    """렌더된 PrometheusRule 들의 alert 규칙을 이름으로 모은다."""
+    out = {}
+    for o in objs:
+        if o.get("kind") == "PrometheusRule":
+            for g in o["spec"].get("groups", []):
+                for r in g.get("rules", []):
+                    if "alert" in r:
+                        out[r["alert"]] = r
+    return out
+
+
+def incidentops_monitoring_problems(env: str, objs: list[dict]) -> list[str]:
+    """IncidentOps 는 INCIDENTOPS_ENVS(dev) 전용: 라벨·라우팅이 그 환경에만 있고, 기존 PG 규칙의 조건·임계값·for 는 공통과 같다."""
+    problems = []
+    common = {}
+    for f in sorted(RULES_DIR.glob("pg-alert*.yaml")):
+        common |= rule_alerts([yaml.safe_load(f.read_text(encoding="utf-8"))])
+    rendered = rule_alerts(objs)
+    for name, base in common.items():
+        r = rendered.get(name)
+        if r is None:
+            problems.append(f"{env} 렌더에 {name} 이 없다")
+            continue
+        if {k: v for k, v in r.items() if k != "labels"} != {k: v for k, v in base.items() if k != "labels"}:
+            problems.append(f"{env}: {name} 의 expr·for·annotations 가 공통 규칙과 다르다(I5 는 라벨만 더한다)")
+        extra = {k: v for k, v in (r.get("labels") or {}).items() if (base.get("labels") or {}).get(k) != v}
+        want = IO_SIGNAL_RULES.get(name, {}) if env in INCIDENTOPS_ENVS else {}
+        if extra != want:
+            problems.append(f"{env}: {name} 의 추가 라벨이 {want} 가 아니다: {extra}")
+    if env not in INCIDENTOPS_ENVS:
+        leaked = sorted(n for n, r in rendered.items() if set(r.get("labels") or {}) & set(IO_LABEL_KEYS))
+        if leaked:
+            problems.append(f"{env} 에 IncidentOps 전용 라벨이 있는 규칙이 있다: {leaked}")
+    # Alertmanager 라우팅: 공통 values.yaml 에는 IncidentOps 경로가 없고, dev 는 공통 경로 앞에 null 경로 하나만 더한다
+    mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
+    cfg = (mon.get("alertmanager") or {}).get("config") or {}
+    routes, receivers = cfg["route"].get("routes", []), cfg.get("receivers", [])
+    if any("incidentops" in str(r.get("matchers")) for r in routes) or any(r.get("name") == "null" for r in receivers):
+        problems.append("공통 values.yaml 에 IncidentOps 경로(null)가 있다(Prod 로 들어간다. values-dev.yaml 에만 둔다)")
+    f = MON / f"values-{env}.yaml"
+    per = (yaml.safe_load(f.read_text(encoding="utf-8")) or {}) if f.is_file() else {}
+    pcfg = (per.get("alertmanager") or {}).get("config") or {}
+    if env in INCIDENTOPS_ENVS:
+        r2, v2 = (pcfg.get("route") or {}).get("routes"), pcfg.get("receivers")
+        if not r2 or r2[0] != IO_NULL_ROUTE or r2[1:] != routes:
+            problems.append(f"values-{env}.yaml 의 routes 가 [IncidentOps null 경로] + 공통 routes 가 아니다(기존 PG 알림 경로가 바뀌었을 수 있다)")
+        if not v2 or v2[0] != {"name": "null"} or v2[1:] != receivers:
+            problems.append(f"values-{env}.yaml 의 receivers 가 [null] + 공통 receivers 가 아니다")
+    elif "incidentops" in json.dumps(per) or pcfg:
+        problems.append(f"values-{env}.yaml 에 IncidentOps 라우팅 설정이 있다")
     return problems
 
 
@@ -1137,6 +1210,12 @@ def check_env(env: str, show: bool) -> None:
     for p in mp:
         check(False, p)
     check(not mp, f"monitoring overlay: Grafana 비밀 이름이 {prefix}/grafana 이고 Slack ExternalSecret 이 " + (f"{prefix}/slack 이다" if env in SLACK_ENVS else "없다"))
+    mon_objs = [d for d in yaml.safe_load_all(subprocess.run([shutil.which("kubectl"), "kustomize", str(MON / "overlays" / env)],
+                                                             capture_output=True, text=True, encoding="utf-8").stdout) if d]
+    iop = incidentops_monitoring_problems(env, mon_objs)
+    for p in iop:
+        check(False, p)
+    check(not iop, f"monitoring: 기존 PG 규칙의 조건·임계값·for 는 공통과 같고, IncidentOps 라벨·null 경로는 " + ("dev 에만 있다" if env in INCIDENTOPS_ENVS else "없다"))
     print("[7] Argo CD 앱")
     ap = argocd_problems(env)
     for p in ap:
