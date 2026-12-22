@@ -752,3 +752,67 @@ def test_final_worker_config_catches_pytorch_leftovers_and_wrong_values():
     bad[0]["spec"]["template"]["metadata"]["annotations"] = {"pg/inference-backend": "onnx"}
     probs = cr.worker_final_problems(bad)
     assert len(probs) == 8, probs
+
+
+# --- IncidentOps 는 dev 전용(PR-2 I3·I5): 라벨·null 경로가 Prod 로 새지 않고, 기존 PG 규칙·경로가 바뀌지 않는다 ---------
+
+def _mon_copy(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    monkeypatch.setattr(cr, "MON", repo / "platform" / "monitoring")
+    monkeypatch.setattr(cr, "RULES_DIR", repo / "platform" / "monitoring" / "config" / "rules")
+    return repo
+
+
+def _io(env, repo):
+    out = subprocess.run(["kubectl", "kustomize", str(repo / "platform" / "monitoring" / "overlays" / env)], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return cr.incidentops_monitoring_problems(env, [d for d in cr.yaml.safe_load_all(out) if d])
+
+
+def _edit(path, old, new):
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def test_incidentops_labels_and_routes_are_dev_only_in_the_repository(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    assert _io("dev", repo) == []
+    assert _io("prod", repo) == []
+
+
+def test_incidentops_labels_in_the_common_rule_file_reach_prod_and_are_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    _edit(repo / "platform/monitoring/config/rules/pg-alerts.yaml", "severity: critical\n", "severity: critical\n            incidentops: \"true\"\n")
+    assert any("IncidentOps 전용 라벨" in p for p in _io("prod", repo))
+
+
+def test_a_null_route_in_the_common_values_is_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    _edit(repo / "platform/monitoring/values.yaml", "      routes:\n", "      routes:\n        - matchers: ['incidentops=\"true\"']\n          receiver: \"null\"\n")
+    assert any("공통 values.yaml 에 IncidentOps 경로" in p for p in _io("prod", repo))
+
+
+def test_dropping_an_existing_pg_route_in_dev_is_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    _edit(repo / "platform/monitoring/values-dev.yaml", "        - matchers: ['severity=\"warning\"']\n          receiver: slack\n          repeat_interval: 4h\n", "")
+    assert any("기존 PG 알림 경로" in p for p in _io("dev", repo))
+
+
+def test_a_label_patch_that_lands_on_the_wrong_rule_is_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    _edit(repo / "platform/monitoring/overlays/dev/kustomization.yaml", "/spec/groups/0/rules/2/labels/incidentops", "/spec/groups/0/rules/1/labels/incidentops")
+    probs = _io("dev", repo)
+    assert any("PGWorkerDown" in p for p in probs) and any("PGE2EP95High" in p for p in probs)
+
+
+def test_changing_a_pg_rule_threshold_in_the_dev_overlay_is_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    _edit(repo / "platform/monitoring/overlays/dev/kustomization.yaml", "      - op: add\n        path: /spec/groups/1/rules/0/labels/workload\n",
+          "      - op: replace\n        path: /spec/groups/1/rules/0/for\n        value: 1m\n      - op: add\n        path: /spec/groups/1/rules/0/labels/workload\n")
+    assert any("PGHttp5xxRateHigh 의 expr·for" in p for p in _io("dev", repo))
+
+
+def test_incidentops_routing_in_a_prod_values_file_is_caught(tmp_path, monkeypatch):
+    repo = _mon_copy(tmp_path, monkeypatch)
+    (repo / "platform/monitoring/values-prod.yaml").write_text("alertmanager:\n  config:\n    receivers:\n      - name: \"null\"\n", encoding="utf-8")
+    assert any("values-prod.yaml 에 IncidentOps 라우팅" in p for p in _io("prod", repo))

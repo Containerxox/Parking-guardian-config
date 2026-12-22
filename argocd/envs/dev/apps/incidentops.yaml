@@ -1,0 +1,24 @@
+# IncidentOps(별도 저장소, R-024 이관 범위)의 Kubernetes 매니페스트: 장애 규칙(PrometheusRule), 이후 Blackbox Probe·Evidence Collector.
+# 소스는 IncidentOps 저장소 main 의 k8s/ (공개 저장소라 Argo 저장소 자격 증명이 필요 없다). k8s/kustomization.yaml 이 배포할 파일만 고른다
+# (k8s/rules/tests/ 의 promtool 시험 파일은 Kubernetes 리소스가 아니므로 제외된다).
+# dev 에만 둔다. 병합 = 배포(자동 동기화).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: incidentops
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Containerxox/IncidentOps.git
+    targetRevision: main
+    path: k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
