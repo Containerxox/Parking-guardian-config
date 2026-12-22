@@ -27,6 +27,7 @@ spec:
         releaseName: monitoring
         valueFiles:
           - $values/platform/monitoring/values.yaml
+          - $values/platform/monitoring/values-dev.yaml # dev 전용(Alertmanager, externalLabels). IncidentOps 연동
     - repoURL: https://github.com/Containerxox/Parking-guardian-config.git
       targetRevision: main
       ref: values

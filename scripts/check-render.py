@@ -516,8 +516,11 @@ def karpenter_problems(env: str, prefix: str, keda_max: int, worker_cpu: float, 
     return problems
 
 
+SLACK_ENVS = {"dev"}  # Alertmanager·Slack 을 켠 환경(IncidentOps 연동. platform/monitoring/values-<env>.yaml)
+
+
 def monitoring_problems(env: str, prefix: str) -> list[str]:
-    """platform/monitoring/overlays/<env> 렌더링: Grafana 비밀 이름이 이 환경의 접두어이고, Slack ExternalSecret 은 Stage 7 까지 없다."""
+    """platform/monitoring/overlays/<env> 렌더링: Grafana 비밀 이름이 이 환경의 접두어이고, Slack ExternalSecret 은 SLACK_ENVS 에만 있다."""
     kubectl = shutil.which("kubectl")
     result = subprocess.run([kubectl, "kustomize", str(REPO / "platform" / "monitoring" / "overlays" / env)],
                             capture_output=True, text=True, encoding="utf-8")
@@ -532,8 +535,16 @@ def monitoring_problems(env: str, prefix: str) -> list[str]:
         keys = {d["remoteRef"]["key"] for d in externals["grafana-admin"]["spec"]["data"]}
         if keys != {f"{prefix}/grafana"}:
             problems.append(f"grafana 비밀 이름이 {prefix}/grafana 가 아니다: {sorted(keys)}")
-    if "slack-webhook" in externals:
-        problems.append("slack-webhook ExternalSecret 이 있다(Slack 연동은 Stage 7 에서 한다. 값이 없어 동기화가 계속 실패한다)")
+    # IncidentOps I1: dev 는 Alertmanager 를 켜므로 Slack ExternalSecret 이 있어야 한다. prod 는 아직 연동하지 않는다(값이 없어 동기화가 계속 실패한다).
+    if env in SLACK_ENVS:
+        if "slack-webhook" not in externals:
+            problems.append("slack-webhook ExternalSecret 이 없다(Alertmanager 가 마운트할 Secret 이 생기지 않는다)")
+        else:
+            keys = {d["remoteRef"]["key"] for d in externals["slack-webhook"]["spec"]["data"]}
+            if keys != {f"{prefix}/slack"}:
+                problems.append(f"slack 비밀 이름이 {prefix}/slack 이 아니다: {sorted(keys)}")
+    elif "slack-webhook" in externals:
+        problems.append("slack-webhook ExternalSecret 이 있다(이 환경은 Slack 연동 전이다. 값이 없어 동기화가 계속 실패한다)")
     return problems
 
 
@@ -706,7 +717,12 @@ def observability_problems() -> list[str]:
     mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
     # 1) 현재 상태 유지
     if (mon.get("alertmanager") or {}).get("enabled") is not False:
-        problems.append("alertmanager.enabled 가 false 가 아니다(R-024: 현재 상태 유지, 신규 프로젝트가 켠다)")
+        problems.append("공통 values.yaml 의 alertmanager.enabled 가 false 가 아니다(R-024: 켜는 것은 신규 프로젝트, 환경별 values-<env>.yaml 에서만)")
+    for env in ("dev", "prod"):
+        f = MON / f"values-{env}.yaml"
+        on = f.is_file() and ((yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("alertmanager") or {}).get("enabled") is True
+        if on != (env in SLACK_ENVS):
+            problems.append(f"values-{env}.yaml 의 alertmanager.enabled 가 SLACK_ENVS 와 맞지 않는다(켜는 환경에는 Slack ExternalSecret 도 있어야 한다)")
     names = []
     for f in sorted(RULES_DIR.glob("pg-alert*.yaml")):
         names += alert_names(yaml.safe_load(f.read_text(encoding="utf-8")))
@@ -1120,7 +1136,7 @@ def check_env(env: str, show: bool) -> None:
     mp = monitoring_problems(env, prefix)
     for p in mp:
         check(False, p)
-    check(not mp, f"monitoring overlay: Grafana 비밀 이름이 {prefix}/grafana 이고 Slack ExternalSecret 이 없다")
+    check(not mp, f"monitoring overlay: Grafana 비밀 이름이 {prefix}/grafana 이고 Slack ExternalSecret 이 " + (f"{prefix}/slack 이다" if env in SLACK_ENVS else "없다"))
     print("[7] Argo CD 앱")
     ap = argocd_problems(env)
     for p in ap:
