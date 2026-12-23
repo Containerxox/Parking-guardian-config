@@ -266,6 +266,41 @@ def incidentops_collector_problems(env: str, app: dict) -> list[str]:
     return problems
 
 
+BLACKBOX_CHART_VERSION = "12.1.1"  # prometheus-blackbox-exporter (blackbox_exporter v0.30.0)
+
+
+def blackbox_exporter_problems(app: dict | None) -> list[str]:
+    """Blackbox Exporter(IncidentOps http-probe 용, dev 전용): 차트 버전 고정, monitoring 네임스페이스, 외부 노출 없음, 모듈 http_2xx 하나."""
+    if app is None:
+        return []  # 목록 비교에서 따로 실패한다
+    problems = []
+    src = app["spec"]["sources"][0]
+    if src.get("chart") != "prometheus-blackbox-exporter" or src.get("targetRevision") != BLACKBOX_CHART_VERSION:
+        problems.append(f"blackbox-exporter 차트가 prometheus-blackbox-exporter {BLACKBOX_CHART_VERSION} 로 고정돼 있지 않다: {src.get('chart')} {src.get('targetRevision')}")
+    if app["spec"]["destination"].get("namespace") != "monitoring":
+        problems.append("blackbox-exporter 앱의 대상 네임스페이스가 monitoring 이 아니다")
+    files = src.get("helm", {}).get("valueFiles", [])
+    if files != ["$values/platform/blackbox-exporter/values.yaml"]:
+        problems.append(f"blackbox-exporter 앱의 valueFiles 가 platform/blackbox-exporter/values.yaml 하나가 아니다: {files}")
+    vf = REPO / "platform" / "blackbox-exporter" / "values.yaml"
+    if not vf.is_file():
+        return problems
+    v = yaml.safe_load(vf.read_text(encoding="utf-8")) or {}
+    if v.get("service", {}).get("type", "ClusterIP") != "ClusterIP":
+        problems.append("blackbox-exporter Service 가 ClusterIP 가 아니다(외부 노출 금지)")
+    for key in ("ingress", "route"):
+        if (v.get(key) or {}).get("enabled") or (v.get(key) or {}).get("main", {}).get("enabled"):
+            problems.append(f"blackbox-exporter 의 {key} 를 켰다(외부 노출 금지)")
+    if v.get("hostNetwork"):
+        problems.append("blackbox-exporter 가 hostNetwork 를 쓴다")
+    modules = (v.get("config") or {}).get("modules") or {}
+    if set(modules) != {"http_2xx"}:
+        problems.append(f"blackbox-exporter 모듈이 http_2xx 하나가 아니다: {sorted(modules)}")
+    elif modules["http_2xx"].get("prober") != "http" or modules["http_2xx"].get("http", {}).get("follow_redirects") is not False:
+        problems.append("blackbox-exporter http_2xx 모듈이 http prober·follow_redirects false 가 아니다")
+    return problems
+
+
 def argocd_problems(env: str) -> list[str]:
     """argocd/envs/<env>/ 의 Application 이 가리키는 경로가 실제로 있고 환경이 맞는지, inference-worker 의 replicas 를 Argo 가 되돌리지 않는지."""
     problems = []
@@ -288,7 +323,8 @@ def argocd_problems(env: str) -> list[str]:
                     problems.append(f"{f.name}: valueFile {vf} 가 저장소에 없다")
     expected = {"platform", "keda", "karpenter", "karpenter-config", "monitoring", "monitoring-config", "parking-guardian", "loki", "alloy", "alloy-events"}
     if env in INCIDENTOPS_ENVS:
-        expected |= {"incidentops"}
+        expected |= {"incidentops", "blackbox-exporter"}
+        problems += blackbox_exporter_problems(apps.get("blackbox-exporter"))
         io = apps.get("incidentops")
         if io and (io["spec"]["source"].get("repoURL") != INCIDENTOPS_REPO_URL or io["spec"]["source"].get("path") != "k8s"):
             problems.append("incidentops 앱이 IncidentOps 저장소의 k8s/ 를 가리키지 않는다")

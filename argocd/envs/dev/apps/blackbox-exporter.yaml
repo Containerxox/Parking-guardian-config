@@ -1,0 +1,42 @@
+# Blackbox Exporter(HTTP 응답 확인): Helm 차트 prometheus-community/prometheus-blackbox-exporter 12.1.1(blackbox_exporter v0.30.0).
+# 소스가 둘이다(multi-source): 차트는 Helm 저장소에서, 값(platform/blackbox-exporter/)은 이 config 리포에서.
+# 용도: IncidentOps 규칙 IOFrontendProbeFailed 가 쓰는 probe_success 를 만든다. 어디를 확인할지(Probe 리소스, jobName incidentops-frontend)는
+#   IncidentOps 저장소 k8s/ 에 둔다(규칙의 job 이름과 같은 저장소에서 함께 바뀌어야 한다). 이 앱은 요청을 대신 보내 주는 Exporter 만 띄운다.
+# 접근: 외부에 노출하지 않는다(ClusterIP, Ingress 없음). Prometheus 가 Probe 설정에 따라 /probe 를 부른다.
+# dev 에만 둔다(IncidentOps 와 같은 범위). 병합 = 배포(자동 동기화).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: blackbox-exporter
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: prometheus-blackbox-exporter
+      targetRevision: 12.1.1 # blackbox_exporter v0.30.0 (2026-12-23 helm search 기준 최신)
+      helm:
+        releaseName: blackbox-exporter
+        valueFiles:
+          - $values/platform/blackbox-exporter/values.yaml
+    - repoURL: https://github.com/Containerxox/Parking-guardian-config.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
