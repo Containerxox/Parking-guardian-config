@@ -887,3 +887,47 @@ def test_incidentops_routing_in_a_prod_values_file_is_caught(tmp_path, monkeypat
     repo = _mon_copy(tmp_path, monkeypatch)
     (repo / "platform/monitoring/values-prod.yaml").write_text("alertmanager:\n  config:\n    receivers:\n      - name: \"null\"\n", encoding="utf-8")
     assert any("values-prod.yaml 에 IncidentOps 라우팅" in p for p in _io("prod", repo))
+
+
+# --- Blackbox Exporter(IncidentOps http-probe, dev 전용) -------------------------------------------------------------------
+
+def _bb_values(repo):
+    return repo / "platform" / "blackbox-exporter" / "values.yaml"
+
+
+def test_blackbox_exporter_is_dev_only_and_consistent():
+    assert cr.blackbox_exporter_problems(yaml.safe_load((SCRIPTS.parent / "argocd/envs/dev/apps/blackbox-exporter.yaml").read_text(encoding="utf-8"))) == []
+    assert not (SCRIPTS.parent / "argocd/envs/prod/apps/blackbox-exporter.yaml").exists()
+
+
+def test_blackbox_unpinned_chart_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = repo / "argocd/envs/dev/apps/blackbox-exporter.yaml"
+    f.write_text(f.read_text(encoding="utf-8").replace("targetRevision: 12.1.1", "targetRevision: 12.*"), encoding="utf-8")
+    assert any("고정" in p for p in cr.argocd_problems("dev"))
+
+
+def test_blackbox_external_exposure_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = _bb_values(repo)
+    t = f.read_text(encoding="utf-8")
+    f.write_text(t.replace("  type: ClusterIP", "  type: LoadBalancer"), encoding="utf-8")
+    assert any("ClusterIP" in p for p in cr.argocd_problems("dev"))
+    f.write_text(t.replace("ingress:\n  enabled: false", "ingress:\n  enabled: true"), encoding="utf-8")
+    assert any("ingress" in p for p in cr.argocd_problems("dev"))
+
+
+def test_blackbox_extra_module_or_redirects_are_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    f = _bb_values(repo)
+    t = f.read_text(encoding="utf-8")
+    f.write_text(t.replace("  modules:\n", "  modules:\n    tcp_connect:\n      prober: tcp\n"), encoding="utf-8")
+    assert any("http_2xx 하나" in p for p in cr.argocd_problems("dev"))
+    f.write_text(t.replace("follow_redirects: false", "follow_redirects: true"), encoding="utf-8")
+    assert any("follow_redirects" in p for p in cr.argocd_problems("dev"))
+
+
+def test_blackbox_missing_in_dev_is_caught(tmp_path, monkeypatch):
+    repo = _repo_copy(tmp_path, monkeypatch)
+    (repo / "argocd/envs/dev/apps/blackbox-exporter.yaml").unlink()
+    assert any("Application 목록" in p for p in cr.argocd_problems("dev"))

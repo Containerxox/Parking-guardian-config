@@ -1,0 +1,70 @@
+# Blackbox Exporter(prometheus-blackbox-exporter 차트 12.1.1 = blackbox_exporter v0.30.0). argocd/envs/dev/apps/blackbox-exporter.yaml 이 읽는다.
+# 하는 일: Prometheus 가 GET /probe?target=<주소>&module=http_2xx 를 부르면, Exporter 가 그 주소로 HTTP 요청을 보내고 성공 여부(probe_success)를 돌려준다.
+# 확인 대상(Frontend Service)과 주기(30초)는 IncidentOps 저장소의 Probe 리소스가 정한다. 여기서는 Exporter 와 허용 모듈만 정한다.
+#
+# 보안:
+#   - Service 는 ClusterIP, Ingress·Route 없음 → 클러스터 밖에서 부를 수 없다.
+#   - 모듈은 http_2xx 하나. 리다이렉트를 따라가지 않는다(받은 주소 밖으로 요청이 이어지지 않게).
+#   - 한계: /probe 는 받은 주소로 요청을 보내므로 클러스터 안의 다른 Pod 도 이 Exporter 를 통해 내부 주소를 조회할 수 있다.
+#     Prometheus 에서만 받도록 NetworkPolicy 로 막을 수 있지만, 현재 Dev VPC CNI 는 네트워크 정책 적용이 꺼져 있다
+#     (aws-eks-nodeagent --enable-network-policy=false, 2026-12-23 확인). 정책을 만들어도 효과가 없으므로 만들지 않는다(networkPolicy.enabled false).
+#     켜려면 infra 의 vpc-cni 애드온 설정 변경이 필요하고, 그 순간 이미 있는 Argo CD NetworkPolicy 3개도 함께 적용되기 시작한다 → 별도 계획.
+#   - 비root(UID 1000), 읽기 전용 루트 FS, capability 전부 제거, 서비스 계정 토큰 미마운트는 차트 기본값을 그대로 쓴다(아래에 명시).
+
+fullnameOverride: blackbox-exporter # Service 주소를 고정한다: blackbox-exporter.monitoring.svc:9115 (Probe 의 prober.url)
+
+replicas: 1 # Dev 관측용. 1개가 재시작하는 동안은 probe 결과가 비고, 규칙은 시계열이 없으면 경보를 만들지 않는다
+
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 5s
+      http:
+        method: GET
+        valid_status_codes: [] # 비우면 2xx 만 성공
+        follow_redirects: false
+        preferred_ip_protocol: ip4
+        valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+
+service:
+  type: ClusterIP
+  port: 9115
+
+ingress:
+  enabled: false
+
+networkPolicy:
+  enabled: false # 위 "한계" 참고: 현재 클러스터에서 적용되지 않는다
+
+serviceMonitor:
+  enabled: false # Exporter 자체 지표는 수집하지 않는다(필요할 때 켠다)
+probe:
+  enabled: false # 확인 대상(Probe)은 IncidentOps 저장소가 관리한다
+prometheusRule:
+  enabled: false
+
+automountServiceAccountToken: false # Kubernetes API 를 쓰지 않는다
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 64Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  readOnlyRootFilesystem: true
+  runAsGroup: 1000
+  runAsNonRoot: true
+  runAsUser: 1000
+  seccompProfile:
+    type: RuntimeDefault
