@@ -15,6 +15,26 @@ spec:
     repoURL: https://github.com/Containerxox/IncidentOps.git
     targetRevision: main
     path: k8s
+    # PR-3a(2026-12-23, 단계 5-0): Evidence Collector 배포 값 주입. IncidentOps 저장소에는 레지스트리 없는 이미지 이름과 빈 채널 값만 있다.
+    # - images: ECR 주소(계정 ID 포함, 이 저장소 config.env 의 ECR_* 와 같은 레지스트리)와 manifest digest 로 고정한다(태그 아님).
+    #   ECR 저장소는 상시 보존(P2)이라 digest 가 재구축마다 바뀌지 않는다. 바꿀 때는 이 파일의 PR 로 한다.
+    # - patches: Collector 의 Slack 채널 ID(D-1 (나)). 비밀이 아니라 Dev 환경 값이다(봇 토큰은 Secrets Manager incidentops/dev/slack-bot).
+    # - Alertmanager → Collector 연결(PR-3b)은 여기에 없다(첫 조사·무료 체험 판정까지 보류).
+    # 값: digest = 5-4(2026-12-23) ECR push 결과(커밋 76b29ea 이미지), 채널 = #incidentops-dev. 형식은 check-render.py 가 검사한다.
+    kustomize:
+      images:
+        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:67fe61daf389b474e1dbd59622a116693a7f3e38a6bd960455bada78a93659fa
+      patches:
+        - target:
+            kind: Deployment
+            name: evidence-collector
+          patch: |-
+            - op: test
+              path: /spec/template/spec/containers/0/env/0/name
+              value: IO_SLACK_CHANNEL
+            - op: replace
+              path: /spec/template/spec/containers/0/env/0/value
+              value: C0CU8SMN88L
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring

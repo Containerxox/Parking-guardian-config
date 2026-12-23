@@ -231,6 +231,41 @@ INCIDENTOPS_REPO_URL = "https://github.com/Containerxox/IncidentOps.git"
 INCIDENTOPS_ENVS = {"dev"}  # IncidentOps(R-024 이관)를 배포하는 환경
 
 
+COLLECTOR_IMAGE_RE = re.compile(r"^incidentops/collector=(?P<repo>[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/incidentops/collector)@sha256:(?P<digest>[0-9a-f]{64})$")
+SLACK_CHANNEL_RE = re.compile(r"^[CG][A-Z0-9]{8,12}$")
+
+
+def incidentops_collector_problems(env: str, app: dict) -> list[str]:
+    """PR-3a: Collector 이미지(ECR 주소@sha256 digest)와 Slack 채널 패치. 자리표시자가 남으면 실패(병합 전 값 입력 강제)."""
+    problems = []
+    kz = app["spec"]["source"].get("kustomize")
+    if not kz:
+        return problems  # PR-3a 이전(Collector 미배포) 상태도 허용한다
+    images = kz.get("images", [])
+    if len(images) != 1 or not COLLECTOR_IMAGE_RE.match(images[0]):
+        problems.append(f"incidentops 앱 kustomize.images 는 'incidentops/collector=<ECR>/incidentops/collector@sha256:<64자>' 하나여야 한다: {images}")
+    else:
+        repo = COLLECTOR_IMAGE_RE.match(images[0]).group("repo")
+        env_file = REPO / "apps/parking-guardian/overlays" / env / "env/config.env"
+        if env_file.is_file():
+            backend = dict(l.split("=", 1) for l in env_file.read_text(encoding="utf-8").splitlines() if "=" in l and not l.startswith("#")).get("ECR_BACKEND", "")
+            if backend.split("/", 1)[0] != repo.split("/", 1)[0]:
+                problems.append("incidentops 앱 Collector 이미지의 레지스트리가 config.env 의 ECR_BACKEND 레지스트리와 다르다(다른 계정·리전)")
+    patches = kz.get("patches", [])
+    ok = False
+    for p in patches:
+        if p.get("target", {}).get("kind") == "Deployment" and p.get("target", {}).get("name") == "evidence-collector":
+            ops = yaml.safe_load(p.get("patch", "")) or []
+            vals = [o.get("value") for o in ops if o.get("op") == "replace" and o.get("path") == "/spec/template/spec/containers/0/env/0/value"]
+            guard = any(o.get("op") == "test" and o.get("value") == "IO_SLACK_CHANNEL" for o in ops)
+            ok = len(vals) == 1 and guard and bool(SLACK_CHANNEL_RE.match(str(vals[0])))
+    if not ok or len(patches) != 1:
+        problems.append("incidentops 앱 patches 는 evidence-collector 의 IO_SLACK_CHANNEL(test + replace, 채널 ID 형식 C/G…) 하나여야 한다")
+    if "alertmanager" in json.dumps(kz).lower():
+        problems.append("incidentops 앱 kustomize 에 Alertmanager 관련 값이 있다(PR-3b 보류)")
+    return problems
+
+
 def argocd_problems(env: str) -> list[str]:
     """argocd/envs/<env>/ 의 Application 이 가리키는 경로가 실제로 있고 환경이 맞는지, inference-worker 의 replicas 를 Argo 가 되돌리지 않는지."""
     problems = []
@@ -257,6 +292,8 @@ def argocd_problems(env: str) -> list[str]:
         io = apps.get("incidentops")
         if io and (io["spec"]["source"].get("repoURL") != INCIDENTOPS_REPO_URL or io["spec"]["source"].get("path") != "k8s"):
             problems.append("incidentops 앱이 IncidentOps 저장소의 k8s/ 를 가리키지 않는다")
+        if io:
+            problems += incidentops_collector_problems(env, io)
     if set(apps) != expected:
         problems.append(f"Application 목록이 {sorted(expected)} 와 다르다: {sorted(apps)}")
     pg = apps.get("parking-guardian")
