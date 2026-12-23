@@ -294,6 +294,77 @@ def test_dropping_the_worker_replicas_ignore_rule_is_caught(tmp_path, monkeypatc
     assert any("replicas" in p for p in cr.argocd_problems("dev"))
 
 
+# --- IncidentOps Collector 배포 값(PR-3a) --------------------------------------------------------------------------------
+_PR3A_TMPL = """    kustomize:
+      images:
+        - incidentops/collector={repo}@sha256:{digest}
+      patches:
+        - target:
+            kind: Deployment
+            name: evidence-collector
+          patch: |-
+            - op: test
+              path: /spec/template/spec/containers/0/env/0/name
+              value: IO_SLACK_CHANNEL
+            - op: replace
+              path: /spec/template/spec/containers/0/env/0/value
+              value: {channel}
+"""
+
+
+def _with_pr3a(tmp_path, monkeypatch, repo=None, digest="a" * 64, channel="C0123456789", extra=""):
+    r = _repo_copy(tmp_path, monkeypatch)
+    env = dict(l.split("=", 1) for l in (r / "apps/parking-guardian/overlays/dev/env/config.env").read_text(encoding="utf-8").splitlines() if "=" in l and not l.startswith("#"))
+    repo = repo or env["ECR_BACKEND"].split("/", 1)[0] + "/incidentops/collector"
+    f = r / "argocd/envs/dev/apps/incidentops.yaml"
+    app = cr.yaml.safe_load(f.read_text(encoding="utf-8"))
+    block = cr.yaml.safe_load(_PR3A_TMPL.format(repo=repo, digest=digest, channel=channel) + extra)["kustomize"]
+    app["spec"]["source"]["kustomize"] = block  # 저장소의 실제 값(있으면)을 시험 값으로 통째로 바꾼다
+    f.write_text(cr.yaml.safe_dump(app, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return cr.argocd_problems("dev")
+
+
+def test_the_repositorys_pr3a_values_pass_and_removing_them_is_allowed(tmp_path, monkeypatch):
+    # 저장소의 실제 incidentops 앱(PR-3a 적용 상태)은 통과하고, kustomize 블록이 없는 상태(PR-3a 이전)도 허용된다
+    r = _repo_copy(tmp_path, monkeypatch)
+    assert cr.argocd_problems("dev") == []
+    f = r / "argocd/envs/dev/apps/incidentops.yaml"
+    app = cr.yaml.safe_load(f.read_text(encoding="utf-8"))
+    app["spec"]["source"].pop("kustomize", None)
+    f.write_text(cr.yaml.safe_dump(app, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    assert cr.argocd_problems("dev") == []
+
+
+def test_pr3a_with_real_registry_digest_and_channel_passes(tmp_path, monkeypatch):
+    assert _with_pr3a(tmp_path, monkeypatch) == []
+
+
+def test_pr3a_placeholders_left_are_caught(tmp_path, monkeypatch):
+    p = _with_pr3a(tmp_path, monkeypatch, repo="__COLLECTOR_ECR_REPOSITORY__", digest="__COLLECTOR_DIGEST__", channel="__SLACK_CHANNEL_ID__")
+    assert any("kustomize.images" in x for x in p) and any("IO_SLACK_CHANNEL" in x for x in p)
+
+
+def test_pr3a_tag_instead_of_digest_is_caught(tmp_path, monkeypatch):
+    assert any("kustomize.images" in x for x in _with_pr3a(tmp_path, monkeypatch, digest="latest"))
+
+
+def test_pr3a_registry_of_another_account_is_caught(tmp_path, monkeypatch):
+    p = _with_pr3a(tmp_path, monkeypatch, repo="111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector")
+    assert any("ECR_BACKEND" in x for x in p)
+
+
+def test_pr3a_alertmanager_values_are_caught(tmp_path, monkeypatch):
+    extra = """        - target:
+            kind: Alertmanager
+          patch: |-
+            - op: add
+              path: /spec/secrets
+              value: [incidentops-collector-token]
+"""
+    p = _with_pr3a(tmp_path, monkeypatch, extra=extra)
+    assert any("Alertmanager" in x for x in p) and any("patches" in x for x in p)
+
+
 # --- 노드 분리·Karpenter (R2) ---------------------------------------------------------------------------------------------
 def placed(name, pool, kind="Deployment", affinity=True, toleration=True, wildcard=False):
     spec = {}
