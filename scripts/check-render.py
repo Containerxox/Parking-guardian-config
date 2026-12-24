@@ -644,6 +644,17 @@ IO_SIGNAL_RULES = {  # IncidentOps I5: dev 에서만 서비스 신호로 쓰는 
     "PGHttp5xxRateHigh": {"incidentops": "true", "fault_class": "signal", "namespace": "parking-guardian", "workload": "backend"},
 }
 IO_NULL_ROUTE = {"matchers": ['incidentops="true"', 'fault_class!="signal"'], "receiver": "null"}
+# PR-3b(임시): 시험용 워크로드 하나의 not-ready 만 Collector 로 보낸다. 새 사건마다 유료 조사가 시작되므로 값 전체를 고정한다.
+IO_COLLECTOR_ROUTE = {
+    "matchers": ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web3"', 'fault_class="not-ready"'],
+    "receiver": "incidentops-collector", "group_by": ["environment", "cluster", "namespace", "workload", "fault_class"],
+    "group_wait": "10s", "group_interval": "1m", "repeat_interval": "4h",
+}
+IO_TOKEN_SECRET = "incidentops-collector-token"
+IO_COLLECTOR_RECEIVER = {"name": "incidentops-collector", "webhook_configs": [{
+    "url": "http://evidence-collector.monitoring.svc:8080/v1/alerts", "send_resolved": True,
+    "http_config": {"authorization": {"type": "Bearer", "credentials_file": f"/etc/alertmanager/secrets/{IO_TOKEN_SECRET}/token"}, "follow_redirects": False},
+}]}
 
 
 def rule_alerts(objs: list[dict]) -> dict[str, dict]:
@@ -680,7 +691,8 @@ def incidentops_monitoring_problems(env: str, objs: list[dict]) -> list[str]:
         leaked = sorted(n for n, r in rendered.items() if set(r.get("labels") or {}) & set(IO_LABEL_KEYS))
         if leaked:
             problems.append(f"{env} 에 IncidentOps 전용 라벨이 있는 규칙이 있다: {leaked}")
-    # Alertmanager 라우팅: 공통 values.yaml 에는 IncidentOps 경로가 없고, dev 는 공통 경로 앞에 null 경로 하나만 더한다
+    # Alertmanager 라우팅: 공통 values.yaml 에는 IncidentOps 경로가 없고, dev 는 공통 경로 앞에 IncidentOps 경로만 더한다.
+    # 허용하는 상태는 둘뿐이다: PR-3b 적용(Collector 경로 + null 경로 + 토큰 마운트) 또는 적용 전·되돌린 뒤(null 경로만). 일부만 있으면 실패한다
     mon = yaml.safe_load((MON / "values.yaml").read_text(encoding="utf-8"))
     cfg = (mon.get("alertmanager") or {}).get("config") or {}
     routes, receivers = cfg["route"].get("routes", []), cfg.get("receivers", [])
@@ -691,10 +703,15 @@ def incidentops_monitoring_problems(env: str, objs: list[dict]) -> list[str]:
     pcfg = (per.get("alertmanager") or {}).get("config") or {}
     if env in INCIDENTOPS_ENVS:
         r2, v2 = (pcfg.get("route") or {}).get("routes"), pcfg.get("receivers")
-        if not r2 or r2[0] != IO_NULL_ROUTE or r2[1:] != routes:
-            problems.append(f"values-{env}.yaml 의 routes 가 [IncidentOps null 경로] + 공통 routes 가 아니다(기존 PG 알림 경로가 바뀌었을 수 있다)")
-        if not v2 or v2[0] != {"name": "null"} or v2[1:] != receivers:
-            problems.append(f"values-{env}.yaml 의 receivers 가 [null] + 공통 receivers 가 아니다")
+        spec = (per.get("alertmanager") or {}).get("alertmanagerSpec")
+        common_secrets = ((mon.get("alertmanager") or {}).get("alertmanagerSpec") or {}).get("secrets", [])
+        linked = "incidentops-collector" in json.dumps([r2, v2, spec])
+        if r2 != ([IO_COLLECTOR_ROUTE] if linked else []) + [IO_NULL_ROUTE] + routes:
+            problems.append(f"values-{env}.yaml 의 routes 가 [IncidentOps 경로(정해진 값)] + 공통 routes 가 아니다(조사 대상이 넓어졌거나 기존 PG 알림 경로가 바뀌었을 수 있다)")
+        if v2 != [{"name": "null"}] + ([IO_COLLECTOR_RECEIVER] if linked else []) + receivers:
+            problems.append(f"values-{env}.yaml 의 receivers 가 [null, (Collector)] + 공통 receivers 가 아니다")
+        if spec != ({"secrets": common_secrets + [IO_TOKEN_SECRET]} if linked else None):
+            problems.append(f"values-{env}.yaml 의 alertmanagerSpec 은 공통 secrets + {IO_TOKEN_SECRET}(Collector 연결 때만) 하나여야 한다")
     elif "incidentops" in json.dumps(per) or pcfg:
         problems.append(f"values-{env}.yaml 에 IncidentOps 라우팅 설정이 있다")
     return problems
