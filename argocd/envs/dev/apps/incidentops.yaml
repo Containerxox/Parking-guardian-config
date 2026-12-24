@@ -20,16 +20,17 @@ spec:
     #   ECR 저장소는 상시 보존(P2)이라 digest 가 재구축마다 바뀌지 않는다. 바꿀 때는 이 파일의 PR 로 한다.
     # - patches: Collector 의 Slack 채널 ID(D-1 (나)). 비밀이 아니라 Dev 환경 값이다(봇 토큰은 Secrets Manager incidentops/dev/slack-bot).
     # - Alertmanager → Collector 연결(PR-3b)은 여기에 없다(첫 조사·무료 체험 판정까지 보류).
-    # 값(2026-12-24, T7): collector digest = IncidentOps 커밋 34c01b3(복구 확인 결함 수정), listener digest = 커밋 8e19ab2 로 빌드, 채널 = #incidentops-dev.
+    # 값(2026-12-24, T7): collector digest = IncidentOps 커밋 62a0336(설정 복원 Draft PR), listener digest = 커밋 8e19ab2 로 빌드, 채널 = #incidentops-dev.
     #   형식은 check-render.py 가 검사한다.
-    # 되돌리기: 이전 collector = 커밋 8e19ab2, sha256:dc42f37b59e89b909e9d979cd6b77c2a50a68d2aa42c1eb796fd1a818b9a4124
+    # 되돌리기: 이전 collector = 커밋 34c01b3, sha256:31cf919b7dc664e31df6e1cd13e81a56eaf7e39f1fbc10e7dd4e97e1cfc6195f (IO_CONFIG_PR_WORKLOADS 패치도 함께 제거)
+    #   그 이전 = 커밋 8e19ab2, sha256:dc42f37b59e89b909e9d979cd6b77c2a50a68d2aa42c1eb796fd1a818b9a4124
     #   그 이전 = 커밋 76b29ea, sha256:67fe61daf389b474e1dbd59622a116693a7f3e38a6bd960455bada78a93659fa
     #   (승인 요청 스레드(owner=approval)를 모르는 이전 버전이다. 승인 요청이 생긴 뒤에는 되돌리지 않는다.)
     #   listener 를 빼려면 images 와 patches 의 listener 항목을 함께 지우고, IncidentOps 의 k8s/kustomization.yaml 에서 recovery 를 먼저 뺀다.
     # 순서: 이 저장소를 먼저 병합하고, 그 다음 IncidentOps 의 recovery 포함 커밋을 push 한다(반대면 listener 가 이미지 없이 뜬다).
     kustomize:
       images:
-        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:31cf919b7dc664e31df6e1cd13e81a56eaf7e39f1fbc10e7dd4e97e1cfc6195f
+        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:d17c411765d7a62973e974e053c3c058c4bbe1201c9d8e9d9c424e9e33dcbe4b
         - incidentops/listener=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/listener@sha256:949cc5cf7a07aaec68dc6c33fb56ece07fce7e721a3f00cd498752532af23c8b
       patches:
         - target:
@@ -42,6 +43,13 @@ spec:
             - op: replace
               path: /spec/template/spec/containers/0/env/0/value
               value: C0CU8SMN88L
+            # 설정 복원 Draft PR 대상(2026-12-25 E2E). 비우면 Collector 의 config_history 수집이 꺼진다.
+            - op: test
+              path: /spec/template/spec/containers/0/env/1/name
+              value: IO_CONFIG_PR_WORKLOADS
+            - op: replace
+              path: /spec/template/spec/containers/0/env/1/value
+              value: io-lab-oom
         - target:
             kind: Deployment
             name: approval-listener
