@@ -24,11 +24,11 @@ configMapGenerator:
 # 반드시 따옴표로 감싼다: 해시가 숫자만으로 이뤄지면(예: 3993669) YAML 이 정수로 읽어 kustomize build 가 실패한다.
 images:
   - name: parking-guardian/backend
-    newTag: "2d9d439"
+    newTag: "830fa1c"
   - name: parking-guardian/frontend
-    newTag: "2d9d439"
+    newTag: "830fa1c"
   - name: parking-guardian/inference-worker
-    newTag: "2d9d439"
+    newTag: "830fa1c"
 
 # Dev 의 Pod 수는 base 값을 그대로 쓴다(비용 절감 중심, 설계상의 초기값이며 부하 측정으로 정한 최적값이 아니다):
 #   Frontend 1, Backend HPA 1~2, Relay 1, Worker KEDA 0~3(유휴 때 0). 이 환경은 개발·기능 검증용이라 Pod 를 최소로 둔다.
