@@ -29,7 +29,7 @@ spec:
     # 순서: 이 저장소를 먼저 병합하고, 그 다음 IncidentOps 의 recovery 포함 커밋을 push 한다(반대면 listener 가 이미지 없이 뜬다).
     kustomize:
       images:
-        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:205baa95f424e71dc57d39d9c1ef31e0bad7c176f0a91012410b5212b4e6bafa
+        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:31cf919b7dc664e31df6e1cd13e81a56eaf7e39f1fbc10e7dd4e97e1cfc6195f
         - incidentops/listener=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/listener@sha256:949cc5cf7a07aaec68dc6c33fb56ece07fce7e721a3f00cd498752532af23c8b
       patches:
         - target:
