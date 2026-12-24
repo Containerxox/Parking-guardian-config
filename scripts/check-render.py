@@ -652,6 +652,8 @@ IO_COLLECTOR_ROUTE = {
     "receiver": "incidentops-collector", "group_by": ["environment", "cluster", "namespace", "workload", "fault_class"],
     "group_wait": "10s", "group_interval": "1m", "repeat_interval": "4h",
 }
+# 설정 복원 시험용 워크로드의 OOMKilled. 위 경로와 함께만 둔다.
+IO_CONFIG_ROUTE = {**IO_COLLECTOR_ROUTE, "matchers": ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-lab-oom"', 'fault_class="oom"']}
 IO_TOKEN_SECRET = "incidentops-collector-token"
 IO_COLLECTOR_RECEIVER = {"name": "incidentops-collector", "webhook_configs": [{
     "url": "http://evidence-collector.monitoring.svc:8080/v1/alerts", "send_resolved": True,
@@ -708,7 +710,7 @@ def incidentops_monitoring_problems(env: str, objs: list[dict]) -> list[str]:
         spec = (per.get("alertmanager") or {}).get("alertmanagerSpec")
         common_secrets = ((mon.get("alertmanager") or {}).get("alertmanagerSpec") or {}).get("secrets", [])
         linked = "incidentops-collector" in json.dumps([r2, v2, spec])
-        if r2 != ([IO_COLLECTOR_ROUTE] if linked else []) + [IO_NULL_ROUTE] + routes:
+        if r2 != ([IO_COLLECTOR_ROUTE, IO_CONFIG_ROUTE] if linked else []) + [IO_NULL_ROUTE] + routes:
             problems.append(f"values-{env}.yaml 의 routes 가 [IncidentOps 경로(정해진 값)] + 공통 routes 가 아니다(조사 대상이 넓어졌거나 기존 PG 알림 경로가 바뀌었을 수 있다)")
         if v2 != [{"name": "null"}] + ([IO_COLLECTOR_RECEIVER] if linked else []) + receivers:
             problems.append(f"values-{env}.yaml 의 receivers 가 [null, (Collector)] + 공통 receivers 가 아니다")
