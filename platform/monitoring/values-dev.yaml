@@ -29,6 +29,13 @@ alertmanager:
           group_wait: 10s
           group_interval: 1m
           repeat_interval: 4h
+        # 설정 복원 Draft PR 시험: 시험용 워크로드 io-lab-oom 의 OOMKilled 만. 같은 장애의 CrashLooping 은 null 로 버려 조사가 1건만 시작되게 한다.
+        - matchers: ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-lab-oom"', 'fault_class="oom"']
+          receiver: incidentops-collector
+          group_by: [environment, cluster, namespace, workload, fault_class]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
         - matchers: ['incidentops="true"', 'fault_class!="signal"']
           receiver: "null"
         - matchers: ['test="true"']
