@@ -14,7 +14,7 @@ alertmanager:
       - slack-webhook
       - incidentops-collector-token
   # IncidentOps I3: 장애 규칙(incidentops="true", fault_class 가 signal 이 아님)은 사람 채널로 보내지 않는다.
-  # - 맨 앞 경로: 시험용 워크로드 io-live-web 의 not-ready 만 Collector 로 보낸다. Collector 는 새 사건마다 유료 조사를 1회 시작하므로
+  # - 맨 앞 경로: 시험용 워크로드 io-live-web2 의 not-ready 만 Collector 로 보낸다. Collector 는 새 사건마다 유료 조사를 1회 시작하므로
   #   (EventBridge 가 꺼져 있어도 시작된다) 이 조건을 넓히지 않는다.
   # - 나머지 IncidentOps 장애(실제 PG 서비스, 다른 장애 유형, 노드 등)는 다음 경로에서 계속 버린다(null).
   # 서비스 신호(fault_class="signal")와 기존 PG 알림(incidentops 라벨 없음)은 아래 기존 경로로 #alerts 에 간다.
@@ -23,7 +23,7 @@ alertmanager:
   config:
     route:
       routes:
-        - matchers: ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web"', 'fault_class="not-ready"']
+        - matchers: ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web2"', 'fault_class="not-ready"']
           receiver: incidentops-collector
           group_by: [environment, cluster, namespace, workload, fault_class]
           group_wait: 10s

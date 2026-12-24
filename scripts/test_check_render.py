@@ -929,9 +929,9 @@ def test_incidentops_routing_in_a_prod_values_file_is_caught(tmp_path, monkeypat
 
 # PR-3b: Collector 경로는 시험용 워크로드 하나의 not-ready 로 고정한다
 @pytest.mark.parametrize("old,new", [
-    ("'workload=\"io-live-web\"', ", ""),                                            # 모든 워크로드의 not-ready
-    ("workload=\"io-live-web\"", "workload=\"backend\""),                            # 실제 서비스
-    ("'workload=\"io-live-web\"', 'fault_class=\"not-ready\"'", "'workload=\"io-live-web\"'"),  # 모든 장애 유형
+    ("'workload=\"io-live-web2\"', ", ""),                                            # 모든 워크로드의 not-ready
+    ("workload=\"io-live-web2\"", "workload=\"backend\""),                            # 실제 서비스
+    ("'workload=\"io-live-web2\"', 'fault_class=\"not-ready\"'", "'workload=\"io-live-web2\"'"),  # 모든 장애 유형
     ("          receiver: incidentops-collector\n", "          receiver: incidentops-collector\n          continue: true\n"),
     ("        - matchers: ['incidentops=\"true\"', 'fault_class!=\"signal\"']\n          receiver: \"null\"\n", ""),  # 차단 경로 삭제
     ("send_resolved: true\n            http_config", "send_resolved: false\n            http_config"),

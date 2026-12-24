@@ -646,7 +646,7 @@ IO_SIGNAL_RULES = {  # IncidentOps I5: dev 에서만 서비스 신호로 쓰는 
 IO_NULL_ROUTE = {"matchers": ['incidentops="true"', 'fault_class!="signal"'], "receiver": "null"}
 # PR-3b(임시): 시험용 워크로드 하나의 not-ready 만 Collector 로 보낸다. 새 사건마다 유료 조사가 시작되므로 값 전체를 고정한다.
 IO_COLLECTOR_ROUTE = {
-    "matchers": ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web"', 'fault_class="not-ready"'],
+    "matchers": ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web2"', 'fault_class="not-ready"'],
     "receiver": "incidentops-collector", "group_by": ["environment", "cluster", "namespace", "workload", "fault_class"],
     "group_wait": "10s", "group_interval": "1m", "repeat_interval": "4h",
 }
