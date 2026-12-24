@@ -938,6 +938,8 @@ def test_incidentops_routing_in_a_prod_values_file_is_caught(tmp_path, monkeypat
     ("credentials_file: /etc/alertmanager/secrets/incidentops-collector-token/token", "credentials: plain-token"),
     ("      - incidentops-collector-token\n", ""),                                    # 토큰 마운트 누락
     ("      - slack-webhook\n", ""),                                                  # 기존 Slack 비밀 누락
+    ("'workload=\"io-lab-oom\"', ", ""),                                              # 모든 워크로드의 OOM
+    ("'workload=\"io-lab-oom\"', 'fault_class=\"oom\"'", "'workload=\"io-lab-oom\"'"),     # 같은 장애로 조사 2건
 ])
 def test_widening_or_breaking_the_collector_route_is_caught(tmp_path, monkeypatch, old, new):
     repo = _mon_copy(tmp_path, monkeypatch)
@@ -951,7 +953,7 @@ def test_reverting_the_collector_link_completely_is_allowed(tmp_path, monkeypatc
     v = yaml.safe_load(f.read_text(encoding="utf-8"))
     am = v["alertmanager"]
     am.pop("alertmanagerSpec")
-    am["config"]["route"]["routes"].pop(0)
+    del am["config"]["route"]["routes"][:2]  # Collector 경로 두 개(io-live-web3, io-lab-oom)
     am["config"]["receivers"].pop(1)
     f.write_text(yaml.safe_dump(v, allow_unicode=True, sort_keys=False), encoding="utf-8")
     assert _io("dev", repo) == []
