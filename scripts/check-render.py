@@ -331,6 +331,8 @@ def argocd_problems(env: str) -> list[str]:
     if env in INCIDENTOPS_ENVS:
         expected |= {"incidentops", "blackbox-exporter"}
         problems += blackbox_exporter_problems(apps.get("blackbox-exporter"))
+        if env == "dev":
+            expected |= {"io-lab"}  # IncidentOps 설정 복원 시험용 앱(Dev 만)
         io = apps.get("incidentops")
         if io and (io["spec"]["source"].get("repoURL") != INCIDENTOPS_REPO_URL or io["spec"]["source"].get("path") != "k8s"):
             problems.append("incidentops 앱이 IncidentOps 저장소의 k8s/ 를 가리키지 않는다")
