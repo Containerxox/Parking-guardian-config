@@ -20,14 +20,29 @@ spec:
     #   ECR 저장소는 상시 보존(P2)이라 digest 가 재구축마다 바뀌지 않는다. 바꿀 때는 이 파일의 PR 로 한다.
     # - patches: Collector 의 Slack 채널 ID(D-1 (나)). 비밀이 아니라 Dev 환경 값이다(봇 토큰은 Secrets Manager incidentops/dev/slack-bot).
     # - Alertmanager → Collector 연결(PR-3b)은 여기에 없다(첫 조사·무료 체험 판정까지 보류).
-    # 값: digest = 5-4(2026-12-23) ECR push 결과(커밋 76b29ea 이미지), 채널 = #incidentops-dev. 형식은 check-render.py 가 검사한다.
+    # 값(2026-12-24, T7): digest = IncidentOps 커밋 8e19ab2 로 빌드해 올린 collector·listener, 채널 = #incidentops-dev. 형식은 check-render.py 가 검사한다.
+    # 되돌리기: 이전 collector = 커밋 76b29ea, sha256:67fe61daf389b474e1dbd59622a116693a7f3e38a6bd960455bada78a93659fa
+    #   (승인 요청 스레드(owner=approval)를 모르는 이전 버전이다. 승인 요청이 생긴 뒤에는 되돌리지 않는다.)
+    #   listener 를 빼려면 images 와 patches 의 listener 항목을 함께 지우고, IncidentOps 의 k8s/kustomization.yaml 에서 recovery 를 먼저 뺀다.
+    # 순서: 이 저장소를 먼저 병합하고, 그 다음 IncidentOps 의 recovery 포함 커밋을 push 한다(반대면 listener 가 이미지 없이 뜬다).
     kustomize:
       images:
-        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:67fe61daf389b474e1dbd59622a116693a7f3e38a6bd960455bada78a93659fa
+        - incidentops/collector=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/collector@sha256:dc42f37b59e89b909e9d979cd6b77c2a50a68d2aa42c1eb796fd1a818b9a4124
+        - incidentops/listener=130210681463.dkr.ecr.ap-northeast-2.amazonaws.com/incidentops/listener@sha256:949cc5cf7a07aaec68dc6c33fb56ece07fce7e721a3f00cd498752532af23c8b
       patches:
         - target:
             kind: Deployment
             name: evidence-collector
+          patch: |-
+            - op: test
+              path: /spec/template/spec/containers/0/env/0/name
+              value: IO_SLACK_CHANNEL
+            - op: replace
+              path: /spec/template/spec/containers/0/env/0/value
+              value: C0CU8SMN88L
+        - target:
+            kind: Deployment
+            name: approval-listener
           patch: |-
             - op: test
               path: /spec/template/spec/containers/0/env/0/name

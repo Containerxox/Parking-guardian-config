@@ -365,6 +365,44 @@ def test_pr3a_alertmanager_values_are_caught(tmp_path, monkeypatch):
     assert any("Alertmanager" in x for x in p) and any("patches" in x for x in p)
 
 
+_LISTENER_PATCH = """        - target:
+            kind: Deployment
+            name: approval-listener
+          patch: |-
+            - op: test
+              path: /spec/template/spec/containers/0/env/0/name
+              value: IO_SLACK_CHANNEL
+            - op: replace
+              path: /spec/template/spec/containers/0/env/0/value
+              value: {channel}
+"""
+
+
+def _with_listener(tmp_path, monkeypatch, image=True, patch=True, channel="C0123456789", digest="b" * 64, registry=None):
+    r = _repo_copy(tmp_path, monkeypatch)
+    env = dict(l.split("=", 1) for l in (r / "apps/parking-guardian/overlays/dev/env/config.env").read_text(encoding="utf-8").splitlines() if "=" in l and not l.startswith("#"))
+    reg = env["ECR_BACKEND"].split("/", 1)[0]
+    f = r / "argocd/envs/dev/apps/incidentops.yaml"
+    app = cr.yaml.safe_load(f.read_text(encoding="utf-8"))
+    text = _PR3A_TMPL.format(repo=reg + "/incidentops/collector", digest="a" * 64, channel="C0123456789")
+    block = cr.yaml.safe_load(text + (_LISTENER_PATCH.format(channel=channel) if patch else ""))["kustomize"]
+    if image:
+        block["images"].append(f"incidentops/listener={registry or reg}/incidentops/listener@sha256:{digest}")
+    app["spec"]["source"]["kustomize"] = block
+    f.write_text(cr.yaml.safe_dump(app, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return cr.argocd_problems("dev")
+
+
+def test_listener_image_and_patch_together_pass(tmp_path, monkeypatch):
+    assert _with_listener(tmp_path, monkeypatch) == []
+
+
+@pytest.mark.parametrize("kw", [{"image": False}, {"patch": False}, {"channel": "C9999999999"}, {"digest": "latest"},
+                                {"registry": "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com"}])
+def test_listener_value_mistakes_are_caught(tmp_path, monkeypatch, kw):
+    assert _with_listener(tmp_path, monkeypatch, **kw) != []
+
+
 # --- 노드 분리·Karpenter (R2) ---------------------------------------------------------------------------------------------
 def placed(name, pool, kind="Deployment", affinity=True, toleration=True, wildcard=False):
     spec = {}

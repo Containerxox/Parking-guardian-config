@@ -231,36 +231,42 @@ INCIDENTOPS_REPO_URL = "https://github.com/Containerxox/IncidentOps.git"
 INCIDENTOPS_ENVS = {"dev"}  # IncidentOps(R-024 이관)를 배포하는 환경
 
 
-COLLECTOR_IMAGE_RE = re.compile(r"^incidentops/collector=(?P<repo>[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/incidentops/collector)@sha256:(?P<digest>[0-9a-f]{64})$")
+IO_IMAGE_RE = re.compile(r"^incidentops/(?P<name>collector|listener)=(?P<repo>[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com)/incidentops/(?P=name)@sha256:(?P<digest>[0-9a-f]{64})$")
+IO_DEPLOYMENTS = {"collector": "evidence-collector", "listener": "approval-listener"}
 SLACK_CHANNEL_RE = re.compile(r"^[CG][A-Z0-9]{8,12}$")
 
 
 def incidentops_collector_problems(env: str, app: dict) -> list[str]:
-    """PR-3a: Collector 이미지(ECR 주소@sha256 digest)와 Slack 채널 패치. 자리표시자가 남으면 실패(병합 전 값 입력 강제)."""
+    """PR-3a·T7: Collector(필수)와 승인 수신기(선택)의 이미지(ECR 주소@sha256 digest)와 Slack 채널 패치. 자리표시자가 남으면 실패."""
     problems = []
     kz = app["spec"]["source"].get("kustomize")
     if not kz:
         return problems  # PR-3a 이전(Collector 미배포) 상태도 허용한다
     images = kz.get("images", [])
-    if len(images) != 1 or not COLLECTOR_IMAGE_RE.match(images[0]):
-        problems.append(f"incidentops 앱 kustomize.images 는 'incidentops/collector=<ECR>/incidentops/collector@sha256:<64자>' 하나여야 한다: {images}")
+    found = [IO_IMAGE_RE.match(i) for i in images]
+    names = sorted(m.group("name") for m in found if m)
+    if not all(found) or names not in (["collector"], ["collector", "listener"]):
+        problems.append(f"incidentops 앱 kustomize.images 는 'incidentops/collector=<ECR>/incidentops/collector@sha256:<64자>' 와 선택적으로 같은 형식의 listener 여야 한다: {images}")
     else:
-        repo = COLLECTOR_IMAGE_RE.match(images[0]).group("repo")
         env_file = REPO / "apps/parking-guardian/overlays" / env / "env/config.env"
         if env_file.is_file():
             backend = dict(l.split("=", 1) for l in env_file.read_text(encoding="utf-8").splitlines() if "=" in l and not l.startswith("#")).get("ECR_BACKEND", "")
-            if backend.split("/", 1)[0] != repo.split("/", 1)[0]:
-                problems.append("incidentops 앱 Collector 이미지의 레지스트리가 config.env 의 ECR_BACKEND 레지스트리와 다르다(다른 계정·리전)")
-    patches = kz.get("patches", [])
-    ok = False
-    for p in patches:
-        if p.get("target", {}).get("kind") == "Deployment" and p.get("target", {}).get("name") == "evidence-collector":
-            ops = yaml.safe_load(p.get("patch", "")) or []
-            vals = [o.get("value") for o in ops if o.get("op") == "replace" and o.get("path") == "/spec/template/spec/containers/0/env/0/value"]
-            guard = any(o.get("op") == "test" and o.get("value") == "IO_SLACK_CHANNEL" for o in ops)
-            ok = len(vals) == 1 and guard and bool(SLACK_CHANNEL_RE.match(str(vals[0])))
-    if not ok or len(patches) != 1:
-        problems.append("incidentops 앱 patches 는 evidence-collector 의 IO_SLACK_CHANNEL(test + replace, 채널 ID 형식 C/G…) 하나여야 한다")
+            if any(m.group("repo") != backend.split("/", 1)[0] for m in found):
+                problems.append("incidentops 앱 이미지의 레지스트리가 config.env 의 ECR_BACKEND 레지스트리와 다르다(다른 계정·리전)")
+    want = sorted(IO_DEPLOYMENTS[n] for n in (names or ["collector"]))
+    got, channels = [], set()
+    for p in kz.get("patches", []):
+        target = p.get("target", {})
+        ops = yaml.safe_load(p.get("patch", "")) or []
+        vals = [o.get("value") for o in ops if o.get("op") == "replace" and o.get("path") == "/spec/template/spec/containers/0/env/0/value"]
+        guard = any(o.get("op") == "test" and o.get("value") == "IO_SLACK_CHANNEL" for o in ops)
+        if target.get("kind") == "Deployment" and len(vals) == 1 and guard and SLACK_CHANNEL_RE.match(str(vals[0])):
+            got.append(target.get("name"))
+            channels.add(vals[0])
+        else:
+            got.append("?")
+    if sorted(got, key=str) != want or len(channels) != 1:
+        problems.append(f"incidentops 앱 patches 는 이미지를 넣은 Deployment({', '.join(want)})마다 같은 IO_SLACK_CHANNEL(test + replace, 채널 ID 형식 C/G…) 하나여야 한다")
     if "alertmanager" in json.dumps(kz).lower():
         problems.append("incidentops 앱 kustomize 에 Alertmanager 관련 값이 있다(PR-3b 보류)")
     return problems
