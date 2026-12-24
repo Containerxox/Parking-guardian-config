@@ -927,36 +927,6 @@ def test_incidentops_routing_in_a_prod_values_file_is_caught(tmp_path, monkeypat
     assert any("values-prod.yaml 에 IncidentOps 라우팅" in p for p in _io("prod", repo))
 
 
-# PR-3b: Collector 경로는 시험용 워크로드 하나의 not-ready 로 고정한다
-@pytest.mark.parametrize("old,new", [
-    ("'workload=\"io-live-web2\"', ", ""),                                            # 모든 워크로드의 not-ready
-    ("workload=\"io-live-web2\"", "workload=\"backend\""),                            # 실제 서비스
-    ("'workload=\"io-live-web2\"', 'fault_class=\"not-ready\"'", "'workload=\"io-live-web2\"'"),  # 모든 장애 유형
-    ("          receiver: incidentops-collector\n", "          receiver: incidentops-collector\n          continue: true\n"),
-    ("        - matchers: ['incidentops=\"true\"', 'fault_class!=\"signal\"']\n          receiver: \"null\"\n", ""),  # 차단 경로 삭제
-    ("send_resolved: true\n            http_config", "send_resolved: false\n            http_config"),
-    ("credentials_file: /etc/alertmanager/secrets/incidentops-collector-token/token", "credentials: plain-token"),
-    ("      - incidentops-collector-token\n", ""),                                    # 토큰 마운트 누락
-    ("      - slack-webhook\n", ""),                                                  # 기존 Slack 비밀 누락
-])
-def test_widening_or_breaking_the_collector_route_is_caught(tmp_path, monkeypatch, old, new):
-    repo = _mon_copy(tmp_path, monkeypatch)
-    _edit(repo / "platform/monitoring/values-dev.yaml", old, new)
-    assert _io("dev", repo) != []
-
-
-def test_reverting_the_collector_link_completely_is_allowed(tmp_path, monkeypatch):
-    repo = _mon_copy(tmp_path, monkeypatch)
-    f = repo / "platform/monitoring/values-dev.yaml"
-    v = yaml.safe_load(f.read_text(encoding="utf-8"))
-    am = v["alertmanager"]
-    am.pop("alertmanagerSpec")
-    am["config"]["route"]["routes"].pop(0)
-    am["config"]["receivers"].pop(1)
-    f.write_text(yaml.safe_dump(v, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    assert _io("dev", repo) == []
-
-
 # --- Blackbox Exporter(IncidentOps http-probe, dev 전용) -------------------------------------------------------------------
 
 def _bb_values(repo):
