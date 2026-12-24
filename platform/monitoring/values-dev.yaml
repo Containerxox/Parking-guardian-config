@@ -5,14 +5,30 @@
 # IncidentOps I1: Alertmanager 를 켠다. 비밀 pg-dev/slack 에 Webhook URL 을 먼저 넣어야 한다(없으면 Pod 가 ContainerCreating 에서 기다린다).
 alertmanager:
   enabled: true
-  # IncidentOps I3 준비: IncidentOps 장애 규칙(incidentops="true", fault_class 가 signal 이 아님)은 사람 채널이 아니라
-  # Collector 가 받는다. Collector 를 연결하기 전(PR-3b 전)에는 버린다(null). 그래서 자동 조사가 시작되지 않는다.
+  # PR-3b(임시, 실환경 시험용): Collector Bearer 토큰 Secret 을 파일로 마운트한다. 값은 Git 에 없다
+  # (Secrets Manager → ESO → Secret monitoring/incidentops-collector-token. IncidentOps 저장소 k8s/collector/externalsecret.yaml).
+  # 리스트는 통째로 바뀌므로 공통 값의 slack-webhook 도 다시 적는다. Secret 이 없으면 Alertmanager Pod 가 시작하지 못해 PG Slack 알림도 멈춘다
+  # → Dev 삭제·재구축 전에 PR-3b 를 먼저 되돌린다.
+  alertmanagerSpec:
+    secrets:
+      - slack-webhook
+      - incidentops-collector-token
+  # IncidentOps I3: 장애 규칙(incidentops="true", fault_class 가 signal 이 아님)은 사람 채널로 보내지 않는다.
+  # - 맨 앞 경로: 시험용 워크로드 io-live-web 의 not-ready 만 Collector 로 보낸다. Collector 는 새 사건마다 유료 조사를 1회 시작하므로
+  #   (EventBridge 가 꺼져 있어도 시작된다) 이 조건을 넓히지 않는다.
+  # - 나머지 IncidentOps 장애(실제 PG 서비스, 다른 장애 유형, 노드 등)는 다음 경로에서 계속 버린다(null).
   # 서비스 신호(fault_class="signal")와 기존 PG 알림(incidentops 라벨 없음)은 아래 기존 경로로 #alerts 에 간다.
-  # Helm 은 리스트를 통째로 바꾸므로 routes·receivers 는 공통 values.yaml 의 것을 그대로 옮기고 맨 앞에 null 경로만 더한다.
-  # 공통 값과 어긋나면 check-render.py 가 실패한다(공통 routes/receivers = 이 목록에서 null 을 뺀 것).
+  # Helm 은 리스트를 통째로 바꾸므로 routes·receivers 는 공통 values.yaml 의 것을 그대로 옮기고 앞에 IncidentOps 것만 더한다.
+  # 공통 값과 어긋나거나 IncidentOps 경로가 정해진 값과 다르면 check-render.py 가 실패한다.
   config:
     route:
       routes:
+        - matchers: ['incidentops="true"', 'namespace="parking-guardian"', 'workload="io-live-web"', 'fault_class="not-ready"']
+          receiver: incidentops-collector
+          group_by: [environment, cluster, namespace, workload, fault_class]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 4h
         - matchers: ['incidentops="true"', 'fault_class!="signal"']
           receiver: "null"
         - matchers: ['test="true"']
@@ -27,7 +43,16 @@ alertmanager:
           receiver: slack
           repeat_interval: 4h
     receivers:
-      - name: "null" # 아무 데도 보내지 않는다(IncidentOps 규칙의 Collector 연결 전)
+      - name: "null" # 아무 데도 보내지 않는다(Collector 로 보내지 않는 IncidentOps 장애)
+      - name: incidentops-collector
+        webhook_configs:
+          - url: http://evidence-collector.monitoring.svc:8080/v1/alerts
+            send_resolved: true
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/alertmanager/secrets/incidentops-collector-token/token
+              follow_redirects: false
       - name: slack
         slack_configs:
           - send_resolved: true
